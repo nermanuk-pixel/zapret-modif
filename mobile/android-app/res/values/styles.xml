@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.ZapretModif" parent="android:Theme.Material.NoActionBar">
+        <item name="android:colorPrimary">#2F81F7</item>
+        <item name="android:colorPrimaryDark">#090D19</item>
+        <item name="android:colorAccent">#56DFC2</item>
+        <item name="android:windowBackground">#090D19</item>
+        <item name="android:statusBarColor">#090D19</item>
+        <item name="android:navigationBarColor">#090D19</item>
+    </style>
+</resources>

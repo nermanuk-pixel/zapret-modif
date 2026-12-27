@@ -1,0 +1,114 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="com.zapretmodif.app"
+    android:versionCode="285"
+    android:versionName="2.8.5">
+
+    <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
+
+    <queries>
+        <package android:name="com.vk.im" />
+        <package android:name="com.vkontakte.android" />
+        <package android:name="com.wildberries.ru" />
+        <package android:name="com.yandex.iot" />
+        <package android:name="ru.gosuslugi.auto" />
+        <package android:name="ru.mail.mailapp" />
+        <package android:name="ru.megafon.mlk" />
+        <package android:name="ru.oneme.app" />
+        <package android:name="ru.ozon.app.android" />
+        <package android:name="ru.ozon.hire" />
+        <package android:name="ru.rostel" />
+        <package android:name="ru.sberbankmobile" />
+        <package android:name="ru.vk.store" />
+        <package android:name="ru.wildberries.wbpayclient" />
+        <package android:name="ru.yandex.music" />
+        <package android:name="ru.yandex.taxi" />
+        <package android:name="ru.yandex.yandexmaps" />
+    </queries>
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+
+    <application
+        android:allowBackup="false"
+        android:extractNativeLibs="true"
+        android:icon="@drawable/ic_launcher"
+        android:label="Zapret MODIF"
+        android:theme="@style/Theme.ZapretModif"
+        android:usesCleartextTraffic="true">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:screenOrientation="portrait"
+            android:windowSoftInputMode="stateHidden">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+
+        <service
+            android:name=".ZapretVpnService"
+            android:exported="true"
+            android:foregroundServiceType="specialUse"
+            android:permission="android.permission.BIND_VPN_SERVICE"
+            android:process=":vpn">
+            <intent-filter>
+                <action android:name="android.net.VpnService" />
+            </intent-filter>
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Local DPI bypass VPN tunnel" />
+        </service>
+
+        <service
+            android:name=".TgWsProxyService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Local Telegram MTProto WebSocket proxy" />
+        </service>
+
+        <service
+            android:name=".ZapretTileService"
+            android:exported="true"
+            android:icon="@drawable/ic_tile"
+            android:label="Zapret MODIF"
+            android:permission="android.permission.BIND_QUICK_SETTINGS_TILE">
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE" />
+            </intent-filter>
+        </service>
+
+        <receiver
+            android:name=".BootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name=".ZapretReconnectReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="com.zapretmodif.app.ACTION_RESTART_VPN" />
+            </intent-filter>
+        </receiver>
+
+        <provider
+            android:name=".ApkUpdateProvider"
+            android:authorities="com.zapretmodif.app.updateprovider"
+            android:exported="false"
+            android:grantUriPermissions="true" />
+    </application>
+</manifest>

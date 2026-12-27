@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string-array name="direct_apps" translatable="false">
+        <item>com.vk.im</item>
+        <item>com.vkontakte.android</item>
+        <item>com.wildberries.ru</item>
+        <item>com.yandex.iot</item>
+        <item>ru.gosuslugi.auto</item>
+        <item>ru.mail.mailapp</item>
+        <item>ru.megafon.mlk</item>
+        <item>ru.oneme.app</item>
+        <item>ru.ozon.app.android</item>
+        <item>ru.ozon.hire</item>
+        <item>ru.rostel</item>
+        <item>ru.sberbankmobile</item>
+        <item>ru.vk.store</item>
+        <item>ru.wildberries.wbpayclient</item>
+        <item>ru.yandex.music</item>
+        <item>ru.yandex.taxi</item>
+        <item>ru.yandex.yandexmaps</item>
+    </string-array>
+</resources>
