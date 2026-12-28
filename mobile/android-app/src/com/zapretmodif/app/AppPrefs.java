@@ -9,6 +9,8 @@ import java.io.FileOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.Properties;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 public final class AppPrefs {
     private static final String PREF_NAME = "zapret_modif_prefs";
@@ -26,19 +28,60 @@ public final class AppPrefs {
     private static final String KEY_LAST_PC_HOST = "last_pc_bridge_host";
     private static final String KEY_VPN_STARTED_AT = "vpn_started_at";
     private static final String KEY_SCHEMA_VER = "config_schema_ver";
-    private static final int CURRENT_SCHEMA_VER = 32;
+    private static final int CURRENT_SCHEMA_VER = 39;
+
+    public static final int DOH_AUTO = 0;
+    public static final int DOH_GOOGLE = 1;
+    public static final int DOH_CLOUDFLARE = 2;
+    public static final int DOH_ADGUARD = 3;
+
+    private static final String KEY_TG_DISABLE_CF_TLS = "tg_disable_cf_tls";
+    private static final String KEY_TG_CUSTOM_CF_DOMAIN = "tg_custom_cf_domain";
+    private static final String KEY_AUTO_BOOT_VPN = "auto_boot_vpn";
 
     private static final String RUNTIME_FILE = "vpn_runtime.properties";
     private static final Object FILE_LOCK = new Object();
+    private static final ExecutorService IO_EXEC = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "AppPrefsIO");
+        t.setDaemon(true);
+        return t;
+    });
 
     // The VPN service runs in another process. Isolate this opt-in setting
     // from writes of service status and read it once for each new tunnel.
+    // Enabled by default on fresh installs so Russian banking/gosuslugi apps bypass VPN cleanly.
     public static boolean directApps(Context ctx) {
-        return ctx.getSharedPreferences("routing", Context.MODE_PRIVATE).getBoolean("direct_apps", false);
+        return ctx.getSharedPreferences("routing", Context.MODE_PRIVATE).getBoolean("direct_apps", true);
     }
 
     public static boolean setDirectApps(Context ctx, boolean value) {
         return ctx.getSharedPreferences("routing", Context.MODE_PRIVATE).edit().putBoolean("direct_apps", value).commit();
+    }
+
+    public static java.util.Set<String> getCustomDirectApps(Context ctx) {
+        java.util.Set<String> out = new java.util.LinkedHashSet<>();
+        String raw = readRuntimeProps(ctx).getProperty("custom_direct_apps", "");
+        if (raw != null && !raw.trim().isEmpty()) {
+            for (String p : raw.split(",")) {
+                String t = p.trim();
+                if (!t.isEmpty()) out.add(t);
+            }
+        }
+        return out;
+    }
+
+    public static void setCustomDirectApps(Context ctx, java.util.Set<String> pkgs) {
+        StringBuilder sb = new StringBuilder();
+        if (pkgs != null) {
+            for (String p : pkgs) {
+                if (p == null) continue;
+                String t = p.trim();
+                if (t.isEmpty()) continue;
+                if (sb.length() > 0) sb.append(',');
+                sb.append(t);
+            }
+        }
+        writeRuntimeKey(ctx, "custom_direct_apps", sb.toString());
     }
 
     public static final String LOCAL_HOST = "127.0.0.1";
@@ -92,12 +135,34 @@ public final class AppPrefs {
         }
     }
 
+    private static void writeRuntimeKeyAsync(Context ctx, String key, String value) {
+        final Context appCtx = ctx.getApplicationContext();
+        IO_EXEC.execute(() -> writeRuntimeKey(appCtx, key, value));
+    }
+
     public static boolean isVpnUserWanted(Context ctx) {
         return "1".equals(readRuntimeProps(ctx).getProperty("vpn_wanted", "0"));
     }
 
     public static void setVpnUserWanted(Context ctx, boolean wanted) {
         writeRuntimeKey(ctx, "vpn_wanted", wanted ? "1" : "0");
+    }
+
+    public static void setVpnUserWantedAsync(Context ctx, boolean wanted) {
+        writeRuntimeKeyAsync(ctx, "vpn_wanted", wanted ? "1" : "0");
+    }
+
+    public static int getConsecutiveStrategyFails(Context ctx) {
+        String raw = readRuntimeProps(ctx).getProperty("consecutive_fails", "0");
+        try {
+            return Math.max(0, Integer.parseInt(raw.trim()));
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
+
+    public static void setConsecutiveStrategyFails(Context ctx, int count) {
+        writeRuntimeKey(ctx, "consecutive_fails", String.valueOf(Math.max(0, count)));
     }
 
     public static int getStrategyIndexCrossProcess(Context ctx) {
@@ -111,17 +176,101 @@ public final class AppPrefs {
         return getStrategyIndex(ctx);
     }
 
+    public static boolean isSeparateNetStrategies(Context ctx) {
+        String raw = readRuntimeProps(ctx).getProperty("sep_net_strat", null);
+        return raw == null || "1".equals(raw);
+    }
+
+    public static void setSeparateNetStrategies(Context ctx, boolean enabled) {
+        writeRuntimeKey(ctx, "sep_net_strat", enabled ? "1" : "0");
+    }
+
+    public static int getStrategyIndexForTransport(Context ctx, boolean cellular) {
+        if (!isSeparateNetStrategies(ctx)) {
+            return getStrategyIndexCrossProcess(ctx);
+        }
+        String key = cellular ? "strategy_idx_cell" : "strategy_idx_wifi";
+        String raw = readRuntimeProps(ctx).getProperty(key, null);
+        if (raw != null) {
+            try {
+                int idx = Integer.parseInt(raw.trim());
+                if (idx >= 0 && idx < StrategyCatalog.STRATEGIES.length) return idx;
+            } catch (NumberFormatException ignored) {}
+        }
+        return getStrategyIndexCrossProcess(ctx);
+    }
+
+    public static void setStrategyIndexForTransport(Context ctx, boolean cellular, int idx) {
+        int clamped = (idx >= 0 && idx < StrategyCatalog.STRATEGIES.length) ? idx : 0;
+        String key = cellular ? "strategy_idx_cell" : "strategy_idx_wifi";
+        writeRuntimeKey(ctx, key, String.valueOf(clamped));
+        setStrategyIndex(ctx, clamped);
+    }
+
+    public static String getCustomStrategyArgs(Context ctx) {
+        String raw = readRuntimeProps(ctx).getProperty("custom_args", "");
+        return raw == null ? "" : raw.trim();
+    }
+
+    public static void setCustomStrategyArgs(Context ctx, String raw) {
+        writeRuntimeKey(ctx, "custom_args", raw == null ? "" : raw.trim());
+    }
+
+    public static int getDohMode(Context ctx) {
+        String raw = readRuntimeProps(ctx).getProperty("doh_mode", null);
+        if (raw != null) {
+            try {
+                int v = Integer.parseInt(raw.trim());
+                if (v >= DOH_AUTO && v <= DOH_ADGUARD) return v;
+            } catch (NumberFormatException ignored) {}
+        }
+        return DOH_AUTO;
+    }
+
+    public static void setDohMode(Context ctx, int mode) {
+        int v = (mode >= DOH_AUTO && mode <= DOH_ADGUARD) ? mode : DOH_AUTO;
+        writeRuntimeKey(ctx, "doh_mode", String.valueOf(v));
+    }
+
+    public static boolean isBlockIpv6Leak(Context ctx) {
+        String raw = readRuntimeProps(ctx).getProperty("block_ipv6", null);
+        return raw == null || "1".equals(raw);
+    }
+
+    public static void setBlockIpv6Leak(Context ctx, boolean enabled) {
+        writeRuntimeKey(ctx, "block_ipv6", enabled ? "1" : "0");
+    }
+
+    public static boolean isAllRuTldDirect(Context ctx) {
+        return "1".equals(readRuntimeProps(ctx).getProperty("all_ru_tld", "0"));
+    }
+
+    public static void setAllRuTldDirect(Context ctx, boolean enabled) {
+        writeRuntimeKey(ctx, "all_ru_tld", enabled ? "1" : "0");
+    }
+
     public static void migrateIfNeeded(Context ctx) {
         SharedPreferences p = prefs(ctx);
         int saved = p.getInt(KEY_SCHEMA_VER, 0);
-        if (saved < CURRENT_SCHEMA_VER) {
+        if (saved < 37) {
             p.edit()
                 .putInt(KEY_STRATEGY_IDX, 0)
                 .putBoolean(KEY_AUTO_CHECK, false)
-                .putInt(KEY_SCHEMA_VER, CURRENT_SCHEMA_VER)
                 .apply();
             writeRuntimeKey(ctx, "strategy_idx", "0");
             writeRuntimeKey(ctx, "auto_check", "0");
+        }
+        if (saved < CURRENT_SCHEMA_VER) {
+            // v1.1.7 overhauled the 10-strategy catalog and introduced separate Wi-Fi / 4G profiles:
+            // default Wi-Fi -> #1 Zapret Ultimate, 4G/5G -> #2 Mobile Pro (DISOOB + OOB), IPv6 leak shield ON.
+            p.edit()
+                .putInt(KEY_STRATEGY_IDX, 0)
+                .putInt(KEY_SCHEMA_VER, CURRENT_SCHEMA_VER)
+                .apply();
+            writeRuntimeKey(ctx, "strategy_idx", "0");
+            writeRuntimeKey(ctx, "strategy_idx_wifi", "0");
+            writeRuntimeKey(ctx, "strategy_idx_cell", "1");
+            writeRuntimeKey(ctx, "block_ipv6", "1");
         }
     }
 
@@ -174,22 +323,35 @@ public final class AppPrefs {
     }
 
     public static boolean isVpnRunning(Context ctx) {
+        String raw = readRuntimeProps(ctx).getProperty("vpn_running", null);
+        if (raw != null) return "1".equals(raw);
         return prefs(ctx).getBoolean(KEY_VPN_RUNNING, false);
     }
 
     public static void setVpnRunning(Context ctx, boolean running) {
-        SharedPreferences.Editor ed = prefs(ctx).edit().putBoolean(KEY_VPN_RUNNING, running);
+        writeRuntimeKey(ctx, "vpn_running", running ? "1" : "0");
         if (running) {
-            if (prefs(ctx).getLong(KEY_VPN_STARTED_AT, 0L) == 0L) {
-                ed.putLong(KEY_VPN_STARTED_AT, System.currentTimeMillis());
+            if (getVpnStartedAt(ctx) == 0L) {
+                writeRuntimeKey(ctx, "vpn_started_at", String.valueOf(System.currentTimeMillis()));
             }
         } else {
-            ed.putLong(KEY_VPN_STARTED_AT, 0L);
+            writeRuntimeKey(ctx, "vpn_started_at", "0");
         }
-        ed.commit();
+        prefs(ctx).edit().putBoolean(KEY_VPN_RUNNING, running).apply();
+    }
+
+    public static void setVpnRunningAsync(Context ctx, boolean running) {
+        final Context appCtx = ctx.getApplicationContext();
+        IO_EXEC.execute(() -> setVpnRunning(appCtx, running));
     }
 
     public static long getVpnStartedAt(Context ctx) {
+        String raw = readRuntimeProps(ctx).getProperty("vpn_started_at", null);
+        if (raw != null) {
+            try {
+                return Math.max(0L, Long.parseLong(raw.trim()));
+            } catch (NumberFormatException ignored) {}
+        }
         return prefs(ctx).getLong(KEY_VPN_STARTED_AT, 0L);
     }
 
@@ -198,7 +360,7 @@ public final class AppPrefs {
     }
 
     public static void setTgRunning(Context ctx, boolean running) {
-        prefs(ctx).edit().putBoolean(KEY_TG_RUNNING, running).commit();
+        prefs(ctx).edit().putBoolean(KEY_TG_RUNNING, running).apply();
     }
 
     public static boolean isAutoTgWithMain(Context ctx) {
@@ -261,5 +423,31 @@ public final class AppPrefs {
 
     public static void setAutoBootTg(Context ctx, boolean v) {
         prefs(ctx).edit().putBoolean(KEY_AUTO_BOOT, v).apply();
+    }
+
+    public static boolean isAutoBootVpn(Context ctx) {
+        return prefs(ctx).getBoolean(KEY_AUTO_BOOT_VPN, false);
+    }
+
+    public static void setAutoBootVpn(Context ctx, boolean v) {
+        prefs(ctx).edit().putBoolean(KEY_AUTO_BOOT_VPN, v).apply();
+    }
+
+    public static boolean isTgDisableCfTls(Context ctx) {
+        return prefs(ctx).getBoolean(KEY_TG_DISABLE_CF_TLS, false);
+    }
+
+    public static void setTgDisableCfTls(Context ctx, boolean v) {
+        prefs(ctx).edit().putBoolean(KEY_TG_DISABLE_CF_TLS, v).apply();
+    }
+
+    public static String getTgCustomCfDomain(Context ctx) {
+        return prefs(ctx).getString(KEY_TG_CUSTOM_CF_DOMAIN, "");
+    }
+
+    public static void setTgCustomCfDomain(Context ctx, String domain) {
+        String clean = domain == null ? "" : domain.trim().toLowerCase(java.util.Locale.US)
+            .replaceFirst("^https?://", "").replaceAll("/.*$", "");
+        prefs(ctx).edit().putString(KEY_TG_CUSTOM_CF_DOMAIN, clean).apply();
     }
 }

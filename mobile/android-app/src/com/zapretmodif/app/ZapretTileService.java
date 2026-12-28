@@ -43,8 +43,7 @@ public final class ZapretTileService extends TileService {
             }
             AppPrefs.setVpnUserWanted(this, true);
             Intent start = new Intent(this, ZapretVpnService.class)
-                .setAction(ZapretVpnService.ACTION_START)
-                .putExtra(ZapretVpnService.EXTRA_STRATEGY_IDX, AppPrefs.getStrategyIndexCrossProcess(this));
+                .setAction(ZapretVpnService.ACTION_START);
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 startForegroundService(start);
             } else {

@@ -1,21 +1,44 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string-array name="direct_apps" translatable="false">
+        <item>com.avito.android</item>
+        <item>com.idamob.tinkoff.android</item>
         <item>com.vk.im</item>
         <item>com.vkontakte.android</item>
         <item>com.wildberries.ru</item>
+        <item>com.yandex.browser</item>
         <item>com.yandex.iot</item>
+        <item>ru.alfabank.mobile.android</item>
+        <item>ru.beeline.services</item>
+        <item>ru.beru.android</item>
+        <item>ru.cdek.app</item>
+        <item>ru.dublgis.dgismobile</item>
+        <item>ru.foodfox.client</item>
+        <item>ru.gazprombank.android.mobilebank.app</item>
         <item>ru.gosuslugi.auto</item>
+        <item>ru.kinopoisk</item>
         <item>ru.mail.mailapp</item>
         <item>ru.megafon.mlk</item>
+        <item>ru.mts.mymts</item>
+        <item>ru.nspk.mirpay</item>
+        <item>ru.nspk.sbpay</item>
+        <item>ru.ok.android</item>
         <item>ru.oneme.app</item>
         <item>ru.ozon.app.android</item>
         <item>ru.ozon.hire</item>
+        <item>ru.pochta.app</item>
+        <item>ru.raiffeisennews</item>
         <item>ru.rostel</item>
+        <item>ru.rutube.app</item>
+        <item>ru.rzd.pass</item>
         <item>ru.sberbankmobile</item>
+        <item>ru.sovcomcard.halva.v1</item>
+        <item>ru.tele2.mytele2</item>
         <item>ru.vk.store</item>
+        <item>ru.vtb24.mobilebanking.android</item>
         <item>ru.wildberries.wbpayclient</item>
         <item>ru.yandex.music</item>
+        <item>ru.yandex.searchplugin</item>
         <item>ru.yandex.taxi</item>
         <item>ru.yandex.yandexmaps</item>
     </string-array>

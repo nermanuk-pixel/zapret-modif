@@ -109,16 +109,16 @@ public final class AppUpdater {
             int code = pi.versionCode;
             return code;
         } catch (Exception e) {
-            return 270;
+            return 293;
         }
     }
 
     public static String getCurrentVersionName(Context ctx) {
         try {
             PackageInfo pi = ctx.getPackageManager().getPackageInfo(ctx.getPackageName(), 0);
-            return pi.versionName != null ? pi.versionName : "2.7.0";
+            return pi.versionName != null ? pi.versionName : "1.1.7";
         } catch (Exception e) {
-            return "2.7.0";
+            return "1.1.7";
         }
     }
 
@@ -136,24 +136,46 @@ public final class AppUpdater {
         candidates.add(new String[] { DEFAULT_GITHUB_MANIFEST_URL, "GitHub Releases" });
         candidates.add(new String[] { DEFAULT_GITHUB_RELEASES_URL, "GitHub Releases" });
 
-        // Secondary local LAN source: PC Mobile Bridge on same Wi-Fi
+        String lastErr = null;
+        CheckResult cloudRes = tryCandidates(candidates, curCode, curName, null);
+        if (cloudRes != null && cloudRes.status != CheckStatus.ERROR) {
+            return cloudRes;
+        }
+        if (cloudRes != null) lastErr = cloudRes.message;
+
+        // Lazy LAN fallback: only send UDP broadcast (1.1s timeout) when cloud sources failed
+        List<String[]> lanCandidates = new ArrayList<>();
         String discoveredHost = discoverPcBridgeLan();
         if (discoveredHost != null) {
             AppPrefs.setLastPcBridgeHost(ctx, discoveredHost);
-            candidates.add(new String[] { "http://" + discoveredHost + "/api/version.json", "ПК-мост (" + discoveredHost + ")" });
+            lanCandidates.add(new String[] { "http://" + discoveredHost + "/api/version.json", "ПК-мост (" + discoveredHost + ")" });
         } else {
             String lastHost = AppPrefs.getLastPcBridgeHost(ctx);
             if (!lastHost.isEmpty()) {
-                candidates.add(new String[] { "http://" + lastHost + "/api/version.json", "ПК-мост (" + lastHost + ")" });
+                lanCandidates.add(new String[] { "http://" + lastHost + "/api/version.json", "ПК-мост (" + lastHost + ")" });
             }
         }
+        CheckResult lanRes = tryCandidates(lanCandidates, curCode, curName, lastErr);
+        if (lanRes != null && lanRes.status != CheckStatus.ERROR) {
+            return lanRes;
+        }
 
-        String lastErr = null;
+        return new CheckResult(
+            CheckStatus.NO_SERVER,
+            null,
+            lastErr != null
+                ? "Не удалось проверить GitHub (" + lastErr + ")"
+                : "Сервер обновлений временно недоступен. Проверьте интернет."
+        );
+    }
+
+    private static CheckResult tryCandidates(List<String[]> candidates, int curCode, String curName, String prevErr) {
+        String lastErr = prevErr;
         for (String[] cand : candidates) {
             try {
                 UpdateInfo info = fetchManifest(cand[0], cand[1]);
                 if (info == null) continue;
-                if (info.versionCode > curCode) {
+                if (isUpdateNewer(info, curCode, curName)) {
                     return new CheckResult(
                         CheckStatus.UPDATE_AVAILABLE,
                         info,
@@ -169,14 +191,7 @@ public final class AppUpdater {
                 lastErr = e.getClass().getSimpleName() + ": " + e.getMessage();
             }
         }
-
-        return new CheckResult(
-            CheckStatus.NO_SERVER,
-            null,
-            lastErr != null
-                ? "Не удалось проверить GitHub (" + lastErr + ")"
-                : "Сервер обновлений временно недоступен. Проверьте интернет."
-        );
+        return lastErr != null ? new CheckResult(CheckStatus.ERROR, null, lastErr) : null;
     }
 
     private static String normalizeManifestUrl(String raw) {
@@ -248,10 +263,11 @@ public final class AppUpdater {
                 return new UpdateInfo(vCode, vName, apkUrl, sha, size, notes, sourceLabel);
             }
 
-            // GitHub Releases /releases/latest API fallback
+            // GitHub Releases /releases/latest API fallback (extract versionCode from release body if present)
             if (json.has("tag_name") && json.has("assets")) {
                 String tag = json.optString("tag_name", "").replaceFirst("^[vV]", "");
-                int vCode = parseVersionToCode(tag);
+                String rawBody = json.optString("body", "").trim();
+                int bodyCode = extractVersionCodeFromNotes(rawBody);
                 JSONArray assets = json.getJSONArray("assets");
                 for (int i = 0; i < assets.length(); i++) {
                     JSONObject a = assets.getJSONObject(i);
@@ -261,10 +277,9 @@ public final class AppUpdater {
                         long sz = a.optLong("size", 0L);
                         String digest = a.optString("digest", "").trim().toLowerCase(Locale.US);
                         String sha = digest.startsWith("sha256:") ? digest.substring(7) : "";
-                        String notes = json.optString("body", "").trim();
-                        if (notes.length() > 280) notes = notes.substring(0, 280) + "…";
-                        if (!dl.isEmpty() && vCode > 0) {
-                            return new UpdateInfo(vCode, tag, dl, sha, sz, notes, "GitHub Releases");
+                        String notes = rawBody.length() > 280 ? rawBody.substring(0, 280) + "…" : rawBody;
+                        if (!dl.isEmpty() && !tag.isEmpty()) {
+                            return new UpdateInfo(bodyCode, tag, dl, sha, sz, notes, "GitHub Releases");
                         }
                     }
                 }
@@ -275,18 +290,54 @@ public final class AppUpdater {
         }
     }
 
-    static int parseVersionToCode(String ver) {
-        if (ver == null) return 0;
-        String[] parts = ver.replaceAll("[^0-9.]", "").split("\\.");
-        if (parts.length == 0 || parts[0].isEmpty()) return 0;
-        try {
-            int major = Integer.parseInt(parts[0]);
-            int minor = parts.length > 1 && !parts[1].isEmpty() ? Integer.parseInt(parts[1]) : 0;
-            int patch = parts.length > 2 && !parts[2].isEmpty() ? Integer.parseInt(parts[2]) : 0;
-            return major * 100 + minor * 10 + patch;
-        } catch (NumberFormatException e) {
-            return 0;
+    static int extractVersionCodeFromNotes(String body) {
+        if (body == null || body.isEmpty()) return 0;
+        java.util.regex.Matcher m = java.util.regex.Pattern
+            .compile("(?:versionCode|version_code)\\s*[=:]\\s*(\\d+)")
+            .matcher(body);
+        if (m.find()) {
+            try { return Integer.parseInt(m.group(1)); } catch (NumberFormatException ignored) {}
         }
+        return 0;
+    }
+
+    static boolean isUpdateNewer(UpdateInfo info, int curCode, String curName) {
+        if (info == null) return false;
+        if (info.versionCode > 0) {
+            return info.versionCode > curCode;
+        }
+        // API fallback lacks explicit version_code: compare SemVer without colliding minor/patch >= 10
+        int cmp = compareSemVer(info.versionName, curName);
+        return cmp > 0;
+    }
+
+    static int compareSemVer(String a, String b) {
+        int[] pa = parseSemVerParts(a);
+        int[] pb = parseSemVerParts(b);
+        for (int i = 0; i < 3; i++) {
+            if (pa[i] != pb[i]) return Integer.compare(pa[i], pb[i]);
+        }
+        return 0;
+    }
+
+    private static int[] parseSemVerParts(String ver) {
+        int[] out = new int[] { 0, 0, 0 };
+        if (ver == null) return out;
+        String clean = ver.trim().replaceFirst("^[vV]", "").replaceAll("[^0-9.]", "");
+        if (clean.isEmpty()) return out;
+        String[] parts = clean.split("\\.");
+        for (int i = 0; i < 3 && i < parts.length; i++) {
+            if (parts[i].isEmpty()) continue;
+            try {
+                out[i] = Math.max(0, Integer.parseInt(parts[i]));
+            } catch (NumberFormatException ignored) {}
+        }
+        return out;
+    }
+
+    static int parseVersionToCode(String ver) {
+        int[] p = parseSemVerParts(ver);
+        return p[0] * 10000 + p[1] * 100 + p[2];
     }
 
     private static String resolveRelativeUrl(String baseUrl, String target) {
@@ -324,6 +375,7 @@ public final class AppUpdater {
 
         final int maxAttempts = 8;
         int attempt = 0;
+        boolean reset416Once = false;
 
         while (!cancelFlag.get()) {
             attempt++;
@@ -364,8 +416,18 @@ public final class AppUpdater {
                     long len = conn.getContentLengthLong();
                     if (len > 0) totalBytes = len;
                 } else if (code == 416 && existingBytes > 0) {
-                    // Range Not Satisfiable: file may already be complete or mismatched
-                    break;
+                    if (info.sizeBytes > 0 && existingBytes == info.sizeBytes) {
+                        break;
+                    }
+                    // Stale/corrupted .part length mismatched remote file: restart cleanly from byte 0 once
+                    // noinspection ResultOfMethodCallIgnored
+                    partFile.delete();
+                    if (!reset416Once) {
+                        reset416Once = true;
+                        attempt = Math.max(0, attempt - 1);
+                        continue;
+                    }
+                    throw new IOException("HTTP 416 после сброса частичной загрузки");
                 } else {
                     throw new IOException("HTTP " + code);
                 }
@@ -430,16 +492,38 @@ public final class AppUpdater {
             throw new IOException("Загруженный файл повреждён или пуст");
         }
 
-        if (info.sha256 != null && info.sha256.length() == 64) {
+        boolean remoteHttps = !isLanHost(new URL(info.apkUrl).getHost());
+        String expectedSha = info.sha256 == null ? "" : info.sha256.trim().toLowerCase(Locale.US);
+        boolean hasValidSha = expectedSha.matches("^[0-9a-f]{64}$");
+        if (remoteHttps && !hasValidSha) {
+            // noinspection ResultOfMethodCallIgnored
+            partFile.delete();
+            throw new IOException("Отсутствует корректный SHA-256 в манифесте обновления");
+        }
+        if (hasValidSha) {
             if (listener != null) {
                 listener.onProgress(100, partFile.length(), partFile.length(), "Проверка SHA-256...");
             }
             String actualSha = sha256File(partFile);
-            if (!info.sha256.equalsIgnoreCase(actualSha)) {
+            if (!expectedSha.equalsIgnoreCase(actualSha)) {
                 // noinspection ResultOfMethodCallIgnored
                 partFile.delete();
                 throw new IOException("Ошибка SHA-256: файл повреждён при передаче");
             }
+        }
+
+        // Verify downloaded APK actually belongs to this application package before installing
+        try {
+            PackageInfo archiveInfo = ctx.getPackageManager().getPackageArchiveInfo(partFile.getAbsolutePath(), 0);
+            if (archiveInfo == null || !ctx.getPackageName().equals(archiveInfo.packageName)) {
+                // noinspection ResultOfMethodCallIgnored
+                partFile.delete();
+                throw new IOException("Загруженный APK не совпадает с пакетом " + ctx.getPackageName());
+            }
+        } catch (IOException ioe) {
+            throw ioe;
+        } catch (Throwable t) {
+            Log.w(TAG, "Package archive check skipped: " + t.getMessage());
         }
 
         if (finalFile.exists()) {
@@ -452,6 +536,23 @@ public final class AppUpdater {
         // noinspection ResultOfMethodCallIgnored
         metaFile.delete();
         return finalFile;
+    }
+
+    public static void cleanupInstalledUpdate(Context ctx) {
+        try {
+            File dir = ApkUpdateProvider.getUpdatesDir(ctx);
+            File finalFile = new File(dir, UPDATE_APK_NAME);
+            if (!finalFile.isFile()) return;
+            PackageInfo pi = ctx.getPackageManager().getPackageArchiveInfo(finalFile.getAbsolutePath(), 0);
+            int curCode = getCurrentVersionCode(ctx);
+            if (pi != null) {
+                long apkCode = Build.VERSION.SDK_INT >= Build.VERSION_CODES.P ? pi.getLongVersionCode() : pi.versionCode;
+                if (apkCode <= curCode) {
+                    // noinspection ResultOfMethodCallIgnored
+                    finalFile.delete();
+                }
+            }
+        } catch (Throwable ignored) {}
     }
 
     public static boolean launchInstall(Activity activity, File apkFile) {
@@ -488,10 +589,25 @@ public final class AppUpdater {
         try {
             ConnectivityManager cm = (ConnectivityManager) ctx.getSystemService(Context.CONNECTIVITY_SERVICE);
             if (cm == null) return true;
+            // Prefer validated underlying physical network so a dead tun0 VPN never fools resume polling
+            Network[] all = cm.getAllNetworks();
+            if (all != null) {
+                for (Network net : all) {
+                    NetworkCapabilities caps = cm.getNetworkCapabilities(net);
+                    if (caps == null) continue;
+                    if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) continue;
+                    if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                        && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+                        return true;
+                    }
+                }
+            }
             Network active = cm.getActiveNetwork();
             if (active == null) return false;
             NetworkCapabilities caps = cm.getNetworkCapabilities(active);
-            return caps != null && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET);
+            return caps != null
+                && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                && caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);
         } catch (Throwable t) {
             return true;
         }
@@ -520,7 +636,7 @@ public final class AppUpdater {
         for (int hop = 0; hop < 6; hop++) {
             HttpURLConnection conn = openSingleConnection(current, connectMs, readMs, useSocks);
             conn.setRequestMethod("GET");
-            conn.setRequestProperty("User-Agent", "ZapretModif-Updater/2.8");
+            conn.setRequestProperty("User-Agent", "ZapretModif-Updater/1.1.7");
             if (accept != null) conn.setRequestProperty("Accept", accept);
             if (rangeHeader != null) conn.setRequestProperty("Range", rangeHeader);
             int code = conn.getResponseCode();
@@ -529,8 +645,8 @@ public final class AppUpdater {
                 conn.disconnect();
                 if (loc == null || loc.isEmpty()) throw new IOException("Empty redirect location");
                 String next = resolveRelativeUrl(current, loc);
-                if (!next.startsWith("http://") && !next.startsWith("https://")) {
-                    throw new IOException("Unsupported redirect scheme");
+                if (!isRedirectAllowed(current, next)) {
+                    throw new IOException("Blocked unsafe redirect: " + next);
                 }
                 current = next;
                 continue;
@@ -538,6 +654,20 @@ public final class AppUpdater {
             return conn;
         }
         throw new IOException("Too many redirects");
+    }
+
+    static boolean isRedirectAllowed(String currentUrl, String nextUrl) {
+        if (nextUrl == null) return false;
+        String curLow = currentUrl == null ? "" : currentUrl.toLowerCase(Locale.US);
+        String nextLow = nextUrl.toLowerCase(Locale.US);
+        if (!nextLow.startsWith("http://") && !nextLow.startsWith("https://")) {
+            return false;
+        }
+        // Never allow HTTPS -> HTTP downgrade during manifest or APK download
+        if (curLow.startsWith("https://") && nextLow.startsWith("http://")) {
+            return false;
+        }
+        return true;
     }
 
     private static HttpURLConnection openSingleConnection(

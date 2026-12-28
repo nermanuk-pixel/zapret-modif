@@ -73,17 +73,30 @@ public final class MainActivity extends Activity {
     private final Handler uiHandler = new Handler(Looper.getMainLooper());
     private final AtomicBoolean autoPickRunning = new AtomicBoolean(false);
     private final AtomicBoolean autoPickCancel = new AtomicBoolean(false);
+    private final AtomicBoolean strategySwitching = new AtomicBoolean(false);
+    private Boolean lastDotActive = null;
 
     private volatile boolean vpnActive = false;
     private int connectionGeneration;
     private int checkingGeneration = -1;
     private String dnsResult;
     private boolean dnsOk;
+    private String privateDnsServerHost;
     private boolean dnsOffered;
     private boolean returningFromDns;
     private boolean pendingDnsHelp;
     private TextView dnsStatus;
+    private TextView batteryStatus;
+    private Button batteryBtn;
+    private int currentTab = 0;
+    private volatile long cachedVpnStartedAt = 0L;
     private boolean vpnTransitioning = false;
+    private final Runnable clearTransitionTask = () -> {
+        if (vpnTransitioning) {
+            vpnTransitioning = false;
+            updateHeroUi(null);
+        }
+    };
     private String vpnNetStatus = ZapretVpnService.NET_OK;
     private boolean tgActive = false;
     private boolean initialDiagRan = false;
@@ -145,6 +158,8 @@ public final class MainActivity extends Activity {
     private ProgressBar toolsUpdateProgress;
     private Button toolsUpdateActionBtn;
     private Button toolsUpdateSourceBtn;
+    private Button toolsDohModeBtn;
+    private Button toolsCustomAppsBtn;
     private TextView toolsTgBadge;
     private TextView toolsTgStats;
     private Button toolsTgToggleBtn;
@@ -154,22 +169,32 @@ public final class MainActivity extends Activity {
     private final Runnable uptimeTicker = new Runnable() {
         @Override
         public void run() {
-            if (vpnActive) {
-                long startedAt = AppPrefs.getVpnStartedAt(MainActivity.this);
-                if (startedAt > 0) {
-                    long sec = Math.max(0L, (System.currentTimeMillis() - startedAt) / 1000L);
-                    uptimeText.setText(String.format(Locale.US, "%02d:%02d:%02d", sec / 3600, (sec % 3600) / 60, sec % 60));
-                    uptimeText.setTextColor(COL_GREEN);
-                    headerStatusDot.setBackground(circle(COL_GREEN, COL_GREEN, 0));
-                }
-            } else {
-                uptimeText.setText("Не активен");
-                uptimeText.setTextColor(COL_SUB);
-                headerStatusDot.setBackground(circle(COL_SUB, COL_SUB, 0));
+            if (currentTab == 0) {
+                updateUptimeDisplay();
             }
             uiHandler.postDelayed(this, 1000);
         }
     };
+
+    private void updateUptimeDisplay() {
+        if (vpnActive) {
+            long startedAt = cachedVpnStartedAt;
+            if (startedAt > 0) {
+                long sec = Math.max(0L, (System.currentTimeMillis() - startedAt) / 1000L);
+                uptimeText.setText(String.format(Locale.US, "%02d:%02d:%02d", sec / 3600, (sec % 3600) / 60, sec % 60));
+            }
+            if (!Boolean.TRUE.equals(lastDotActive)) {
+                lastDotActive = Boolean.TRUE;
+                uptimeText.setTextColor(COL_GREEN);
+                headerStatusDot.setBackground(circle(COL_GREEN, COL_GREEN, 0));
+            }
+        } else if (!Boolean.FALSE.equals(lastDotActive)) {
+            lastDotActive = Boolean.FALSE;
+            uptimeText.setText("Не активен");
+            uptimeText.setTextColor(COL_SUB);
+            headerStatusDot.setBackground(circle(COL_SUB, COL_SUB, 0));
+        }
+    }
 
     private final BroadcastReceiver stateReceiver = new BroadcastReceiver() {
         @Override
@@ -180,8 +205,15 @@ public final class MainActivity extends Activity {
                 vpnActive = intent.getBooleanExtra(ZapretVpnService.EXTRA_RUNNING, false);
                 String netSt = intent.getStringExtra(ZapretVpnService.EXTRA_NET_STATUS);
                 vpnNetStatus = netSt != null ? netSt : ZapretVpnService.NET_OK;
-                AppPrefs.setVpnRunning(MainActivity.this, vpnActive);
+                AppPrefs.setVpnRunningAsync(MainActivity.this, vpnActive);
+                if (vpnActive && cachedVpnStartedAt == 0L) {
+                    cachedVpnStartedAt = System.currentTimeMillis();
+                } else if (!vpnActive) {
+                    cachedVpnStartedAt = 0L;
+                }
                 if (vpnActive != wasActive) resetResults();
+                updateUptimeDisplay();
+                uiHandler.removeCallbacks(clearTransitionTask);
                 vpnTransitioning = false;
                 String msg = intent.getStringExtra(ZapretVpnService.EXTRA_MESSAGE);
                 updateHeroUi(msg);
@@ -209,6 +241,7 @@ public final class MainActivity extends Activity {
         AppPrefs.migrateIfNeeded(this);
         buildRootUi();
         requestNotifPerm();
+        new Thread(() -> AppUpdater.cleanupInstalledUpdate(getApplicationContext()), "UpdateCleanup").start();
         if (AppPrefs.isAutoCheckUpdates(this) && !autoUpdateCheckedOnce) {
             autoUpdateCheckedOnce = true;
             uiHandler.postDelayed(() -> runUpdateCheck(true), 2400L);
@@ -228,12 +261,15 @@ public final class MainActivity extends Activity {
         }
         syncStates();
         refreshDnsBanner();
+        TgWsProxyService.setUiActive(true);
         uiHandler.removeCallbacks(uptimeTicker);
         uiHandler.post(uptimeTicker);
     }
 
     @Override
     protected void onStop() {
+        TgWsProxyService.setUiActive(false);
+        stopOrbPulse();
         uiHandler.removeCallbacks(uptimeTicker);
         try { unregisterReceiver(stateReceiver); } catch (Exception ignored) {}
         super.onStop();
@@ -242,6 +278,7 @@ public final class MainActivity extends Activity {
     @Override
     protected void onDestroy() {
         stopOrbPulse();
+        uiHandler.removeCallbacksAndMessages(null);
         autoPickCancel.set(true);
         updateCancel.set(true);
         super.onDestroy();
@@ -263,11 +300,17 @@ public final class MainActivity extends Activity {
         new Thread(() -> {
             boolean alive = DiagnosticsRunner.getActiveSocksPort() == AppPrefs.DOH_BRIDGE_PORT
                 && isPortOpen(AppPrefs.LOCAL_HOST, AppPrefs.SOCKS_PORT);
+            long startedAt = alive ? AppPrefs.getVpnStartedAt(MainActivity.this) : 0L;
+            if (alive && startedAt == 0L) startedAt = System.currentTimeMillis();
+            final long syncedStart = startedAt;
             runOnUiThread(() -> {
                 if (isDestroyed() || generation != connectionGeneration || vpnTransitioning || autoPickRunning.get()) return;
                 if (vpnActive != alive) resetResults();
-                AppPrefs.setVpnRunning(MainActivity.this, alive);
+                AppPrefs.setVpnRunningAsync(MainActivity.this, alive);
+                cachedVpnStartedAt = syncedStart;
                 vpnActive = alive;
+                updateUptimeDisplay();
+                uiHandler.removeCallbacks(clearTransitionTask);
                 vpnTransitioning = false;
                 updateHeroUi(null);
                 refreshDnsBanner();
@@ -300,6 +343,24 @@ public final class MainActivity extends Activity {
         LinearLayout outer = new LinearLayout(this);
         outer.setOrientation(LinearLayout.VERTICAL);
         outer.setBackgroundColor(COL_BG);
+        outer.setOnApplyWindowInsetsListener((v, insets) -> {
+            int top = 0, bottom = 0;
+            if (Build.VERSION.SDK_INT >= 30) {
+                android.graphics.Insets sys = insets.getInsets(
+                    android.view.WindowInsets.Type.systemBars() | android.view.WindowInsets.Type.displayCutout());
+                top = sys.top;
+                bottom = sys.bottom;
+            } else {
+                @SuppressWarnings("deprecation")
+                int t = insets.getSystemWindowInsetTop();
+                @SuppressWarnings("deprecation")
+                int b = insets.getSystemWindowInsetBottom();
+                top = t;
+                bottom = b;
+            }
+            v.setPadding(0, top, 0, bottom);
+            return insets;
+        });
 
         // --- TOP HEADER BAR ---
         LinearLayout topBar = new LinearLayout(this);
@@ -331,7 +392,7 @@ public final class MainActivity extends Activity {
         brandRow.addView(brand);
 
         TextView verPill = new TextView(this);
-        verPill.setText("v2.8.5");
+        verPill.setText("v" + AppUpdater.getCurrentVersionName(this));
         verPill.setTextColor(COL_CYAN);
         verPill.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10);
         verPill.setTypeface(Typeface.DEFAULT_BOLD);
@@ -807,12 +868,24 @@ public final class MainActivity extends Activity {
         });
         routeCard.addView(routes);
 
-        // --- AUTOMATION SETTINGS ---
+        toolsCustomAppsBtn = makeBtn(formatCustomAppsLabel(), COL_BTN_DARK, COL_CYAN);
+        toolsCustomAppsBtn.setOnClickListener(v -> showCustomAppsPickerDialog());
+        routeCard.addView(toolsCustomAppsBtn, matchWrap(0, dp(4), 0, dp(8)));
+
+        addDivider(routeCard);
+        addSwitchRow(routeCard, "Все домены .ru / .рф / .su напрямую",
+            "Ускоряет любые российские сайты без прохода через DPI-движок",
+            AppPrefs.isAllRuTldDirect(this), v -> {
+                AppPrefs.setAllRuTldDirect(this, v);
+                if (vpnActive) Toast.makeText(this, "Применится при переподключении VPN", Toast.LENGTH_SHORT).show();
+            });
+
+        // --- AUTOMATION & UNIVERSAL NETWORK SETTINGS ---
         LinearLayout autoCard = makeCard();
         box.addView(autoCard, matchWrap(0, 0, 0, dp(12)));
 
         TextView aTitle = new TextView(this);
-        aTitle.setText("Автоматизация");
+        aTitle.setText("Автоматизация и сеть");
         aTitle.setTextColor(COL_TEXT);
         aTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 16);
         aTitle.setTypeface(Typeface.DEFAULT_BOLD);
@@ -822,6 +895,28 @@ public final class MainActivity extends Activity {
         addSwitchRow(autoCard, "Включать Telegram-прокси с главной кнопкой",
             "Одно нажатие поднимает YouTube, Discord и Telegram",
             AppPrefs.isAutoTgWithMain(this), v -> AppPrefs.setAutoTgWithMain(this, v));
+        addDivider(autoCard);
+
+        addSwitchRow(autoCard, "Раздельные стратегии для Wi-Fi и 4G/5G",
+            "Запоминает и сам переключает лучший профиль для дома и мобильной сети",
+            AppPrefs.isSeparateNetStrategies(this), v -> {
+                AppPrefs.setSeparateNetStrategies(this, v);
+                refreshStrategyCards();
+                updateHeroUi(null);
+            });
+        addDivider(autoCard);
+
+        addSwitchRow(autoCard, "Защита от утечек IPv6 (МТС / Мегафон)",
+            "Блокирует IPv6 (::/0 unreachable), чтобы трафик не обходил DPI-обход",
+            AppPrefs.isBlockIpv6Leak(this), v -> {
+                AppPrefs.setBlockIpv6Leak(this, v);
+                if (vpnActive) Toast.makeText(this, "Переподключите VPN для применения", Toast.LENGTH_SHORT).show();
+            });
+        addDivider(autoCard);
+
+        toolsDohModeBtn = makeBtn(formatDohModeLabel(), COL_BTN_DARK, COL_CYAN);
+        toolsDohModeBtn.setOnClickListener(v -> showDohProviderDialog());
+        autoCard.addView(toolsDohModeBtn, matchWrap(0, dp(6), 0, dp(6)));
         addDivider(autoCard);
 
         addSwitchRow(autoCard, "Менять стратегию при сбоях",
@@ -842,6 +937,11 @@ public final class MainActivity extends Activity {
         addSwitchRow(autoCard, "Автозапуск Telegram-прокси после перезагрузки",
             "Поднимает локальный порт 1443 при старте Android",
             AppPrefs.isAutoBootTg(this), v -> AppPrefs.setAutoBootTg(this, v));
+        addDivider(autoCard);
+
+        addSwitchRow(autoCard, "Автозапуск VPN после перезагрузки",
+            "Автоматически включает обход при старте телефона (также поддерживается Постоянная VPN Android)",
+            AppPrefs.isAutoBootVpn(this), v -> AppPrefs.setAutoBootVpn(this, v));
 
         // --- IN-APP APK AUTO-UPDATER ---
         LinearLayout updCard = makeCard();
@@ -939,6 +1039,21 @@ public final class MainActivity extends Activity {
         });
         tgRow.addView(tgReset, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.85f));
 
+        addDivider(tgCard);
+        addSwitchRow(tgCard, "Без TLS для CF-прокси (для 4G LTE)",
+            "Помогает на Т2/МТС/Мегафон, где оператор рвёт TLS:443 на Cloudflare (MTProto уже зашифрован)",
+            AppPrefs.isTgDisableCfTls(this), v -> {
+                AppPrefs.setTgDisableCfTls(this, v);
+                if (tgActive) {
+                    startService(new Intent(this, TgWsProxyService.class).setAction(TgWsProxyService.ACTION_STOP));
+                    uiHandler.postDelayed(this::startTgService, 350);
+                }
+            });
+
+        Button tgCfDomBtn = makeBtn("Свой CF-домен Telegram (опционально)", COL_BTN_DARK, COL_CYAN);
+        tgCfDomBtn.setOnClickListener(v -> showCustomCfDomainDialog());
+        tgCard.addView(tgCfDomBtn, matchWrap(0, dp(4), 0, 0));
+
         // --- FULL DIAGNOSTICS ---
         LinearLayout diagCard = makeCard();
         box.addView(diagCard, matchWrap(0, 0, 0, dp(12)));
@@ -963,6 +1078,38 @@ public final class MainActivity extends Activity {
         toolsDiagLog.setPadding(dp(10), dp(10), dp(10), dp(10));
         diagCard.addView(toolsDiagLog);
 
+        // --- BATTERY OPTIMIZATION (HiOS / Android 14 background reliability) ---
+        LinearLayout batCard = makeCard();
+        box.addView(batCard, matchWrap(0, 0, 0, dp(12)));
+
+        TextView bT = new TextView(this);
+        bT.setText("Работа в фоне и автопереподключение");
+        bT.setTextColor(COL_TEXT);
+        bT.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14);
+        bT.setTypeface(Typeface.DEFAULT_BOLD);
+        batCard.addView(bT);
+
+        batteryStatus = new TextView(this);
+        batteryStatus.setTextColor(COL_SUB);
+        batteryStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        batteryStatus.setPadding(0, dp(4), 0, dp(10));
+        batCard.addView(batteryStatus);
+
+        batteryBtn = makeBtn("Открыть экономию заряда", COL_BTN_DARK, COL_CYAN);
+        batteryBtn.setOnClickListener(v -> {
+            try {
+                startActivity(new Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
+            } catch (Exception e) {
+                try {
+                    startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:" + getPackageName())));
+                } catch (Exception ignored) {
+                    Toast.makeText(this, "Настройки → Приложения → Zapret MODIF → Батарея", Toast.LENGTH_LONG).show();
+                }
+            }
+        });
+        batCard.addView(batteryBtn, matchWrap(0, 0, 0, 0));
+
         // --- OPTIONAL SYSTEM PRIVATE DNS ---
         LinearLayout dnsCard = makeCard();
         box.addView(dnsCard, matchWrap(0, 0, 0, dp(8)));
@@ -976,7 +1123,7 @@ public final class MainActivity extends Activity {
 
         TextView dS = new TextView(this);
         dS.setText(Build.VERSION.SDK_INT >= 28
-            ? "Если сайты открываются, менять DNS не нужно. Выберите провайдера ниже, чтобы открыть настройки Android."
+            ? "Рекомендуем оставить «Выключен»: встроенный DoH уже работает без настроек и позволяет приложению обходить битые IP и пускать российские сайты напрямую."
             : "На Android 8 используется встроенный DNS через HTTPS. Системный частный DNS доступен с Android 9.");
         dS.setTextColor(COL_SUB);
         dS.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
@@ -988,6 +1135,10 @@ public final class MainActivity extends Activity {
         dnsStatus.setPadding(0, 0, 0, dp(12));
         dnsCard.addView(dnsStatus);
         if (Build.VERSION.SDK_INT < 28) return sv;
+
+        Button openDnsBtn = makeBtn("Открыть «Частный DNS-сервер»", COL_BLUE, Color.WHITE);
+        openDnsBtn.setOnClickListener(v -> openPrivateDnsSettingsOnly());
+        dnsCard.addView(openDnsBtn, matchWrap(0, 0, 0, dp(8)));
 
         LinearLayout dnsRow = new LinearLayout(this);
         boolean narrow = getResources().getConfiguration().screenWidthDp < 330
@@ -1018,10 +1169,19 @@ public final class MainActivity extends Activity {
         }
         if (vpnActive) {
             vpnTransitioning = true;
+            scheduleTransitionWatchdog();
             vpnNetStatus = ZapretVpnService.NET_OK;
-            AppPrefs.setVpnUserWanted(this, false);
+            AppPrefs.setVpnUserWantedAsync(this, false);
             updateHeroUi("Отключение...");
-            startService(new Intent(this, ZapretVpnService.class).setAction(ZapretVpnService.ACTION_STOP));
+            if (AppPrefs.isVpnRunning(this)) {
+                startService(new Intent(this, ZapretVpnService.class).setAction(ZapretVpnService.ACTION_STOP));
+            } else {
+                uiHandler.removeCallbacks(clearTransitionTask);
+                vpnActive = false;
+                vpnTransitioning = false;
+                resetResults();
+                updateHeroUi(null);
+            }
             if (AppPrefs.isAutoTgWithMain(this) && tgActive) {
                 startService(new Intent(this, TgWsProxyService.class).setAction(TgWsProxyService.ACTION_STOP));
             }
@@ -1035,10 +1195,16 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private void scheduleTransitionWatchdog() {
+        uiHandler.removeCallbacks(clearTransitionTask);
+        uiHandler.postDelayed(clearTransitionTask, 8000L);
+    }
+
     private void startAllAutomated() {
         vpnTransitioning = true;
+        scheduleTransitionWatchdog();
         updateHeroUi("Запуск DoH + DPI...");
-        startVpnWithStrategy(AppPrefs.getStrategyIndex(this));
+        startVpnWithStrategy(AppPrefs.getStrategyIndexForTransport(this, isCurrentNetworkCellular()));
         if (AppPrefs.isAutoTgWithMain(this) && !tgActive) {
             startTgService();
         }
@@ -1046,7 +1212,7 @@ public final class MainActivity extends Activity {
 
     private void startVpnWithStrategy(int idx) {
         AppPrefs.setVpnUserWanted(this, true);
-        AppPrefs.setStrategyIndex(this, idx);
+        AppPrefs.setStrategyIndexForTransport(this, isCurrentNetworkCellular(), idx);
         runOnUiThread(this::refreshStrategyCards);
         Intent start = new Intent(this, ZapretVpnService.class)
             .setAction(ZapretVpnService.ACTION_START)
@@ -1088,22 +1254,45 @@ public final class MainActivity extends Activity {
 
     private void selectStrategyAndApply(int idx) {
         if (autoPickRunning.get()) return;
-        int prev = AppPrefs.getStrategyIndex(this);
-        AppPrefs.setStrategyIndex(this, idx);
-        refreshStrategyCards();
-        updateHeroUi(null);
+        if (idx == StrategyCatalog.CUSTOM_STRATEGY_IDX) {
+            showCustomStrategyDialog();
+            return;
+        }
+        applySelectedStrategy(idx);
+    }
 
-        if (vpnActive && prev != idx) {
+    private void applySelectedStrategy(int idx) {
+        boolean cellular = isCurrentNetworkCellular();
+        int prev = AppPrefs.getStrategyIndexForTransport(this, cellular);
+        if (vpnActive && (prev != idx || idx == StrategyCatalog.CUSTOM_STRATEGY_IDX)) {
+            if (!strategySwitching.compareAndSet(false, true)) return;
+            AppPrefs.setStrategyIndexForTransport(this, cellular, idx);
+            refreshStrategyCards();
+            updateHeroUi("Переключение стратегии...");
+            vpnTransitioning = true;
+            scheduleTransitionWatchdog();
             suppressAutoHealUntil = System.currentTimeMillis() + 90_000L;
-            Toast.makeText(this, "Переключаю на: " + StrategyCatalog.getByIndex(idx).title, Toast.LENGTH_SHORT).show();
+            Toast.makeText(this, "Переключаю (" + (cellular ? "4G" : "Wi-Fi") + "): " + StrategyCatalog.getByIndex(idx).title, Toast.LENGTH_SHORT).show();
             new Thread(() -> {
-                startService(new Intent(MainActivity.this, ZapretVpnService.class).setAction(ZapretVpnService.ACTION_STOP));
-                waitPortState(AppPrefs.SOCKS_PORT, false, 2500);
-                try { Thread.sleep(220); } catch (InterruptedException ignored) {}
-                runOnUiThread(() -> startVpnWithStrategy(idx));
-            }).start();
+                try {
+                    startService(new Intent(MainActivity.this, ZapretVpnService.class).setAction(ZapretVpnService.ACTION_STOP));
+                    ZapretReconnectReceiver.waitForVpnExit(MainActivity.this, 3800L);
+                    runOnUiThread(() -> startVpnWithStrategy(idx));
+                } catch (Throwable t) {
+                    runOnUiThread(() -> {
+                        uiHandler.removeCallbacks(clearTransitionTask);
+                        vpnTransitioning = false;
+                        updateHeroUi(null);
+                    });
+                } finally {
+                    strategySwitching.set(false);
+                }
+            }, "StrategySwitchWorker").start();
         } else {
-            Toast.makeText(this, "Выбрана: " + StrategyCatalog.getByIndex(idx).title, Toast.LENGTH_SHORT).show();
+            AppPrefs.setStrategyIndexForTransport(this, cellular, idx);
+            refreshStrategyCards();
+            updateHeroUi(null);
+            Toast.makeText(this, "Выбрана (" + (cellular ? "4G" : "Wi-Fi") + "): " + StrategyCatalog.getByIndex(idx).title, Toast.LENGTH_SHORT).show();
         }
     }
 
@@ -1154,91 +1343,107 @@ public final class MainActivity extends Activity {
         });
 
         new Thread(() -> {
-            final int originalIdx = AppPrefs.getStrategyIndex(MainActivity.this);
+            final boolean cellular = isCurrentNetworkCellular();
+            final int originalIdx = AppPrefs.getStrategyIndexForTransport(MainActivity.this, cellular);
             int bestIdx = originalIdx;
             int bestScore = -1;
             long bestMs = Long.MAX_VALUE;
             boolean alreadyRunningWinner = false;
+            Throwable fatalErr = null;
+            try {
+                boolean hasCustom = !AppPrefs.getCustomStrategyArgs(MainActivity.this).isEmpty();
+                int count = hasCustom ? StrategyCatalog.STRATEGIES.length : StrategyCatalog.CUSTOM_STRATEGY_IDX;
+                for (int i = 0; i < count; i++) {
+                    if (autoPickCancel.get()) break;
+                    final int step = i;
+                    final StrategyCatalog.Strategy st = StrategyCatalog.STRATEGIES[i];
+                    runOnUiThread(() -> {
+                        String msg = "Тест " + (step + 1) + "/" + count + " (" + (cellular ? "4G" : "Wi-Fi") + "): " + st.title;
+                        homeAutoPickStatus.setText(msg);
+                        homeAutoPickProgress.setMax(count);
+                        homeAutoPickProgress.setProgress(step);
+                        stratProgressText.setText(msg);
+                        stratProgressBar.setMax(count);
+                        stratProgressBar.setProgress(step);
+                    });
 
-            int count = StrategyCatalog.STRATEGIES.length;
-            for (int i = 0; i < count; i++) {
-                if (autoPickCancel.get()) break;
-                final int step = i;
-                final StrategyCatalog.Strategy st = StrategyCatalog.STRATEGIES[i];
+                    startService(new Intent(MainActivity.this, ZapretVpnService.class).setAction(ZapretVpnService.ACTION_STOP));
+                    ZapretReconnectReceiver.waitForVpnExit(MainActivity.this, 3800L);
+
+                    startVpnWithStrategy(i);
+                    boolean ready = waitPortState(AppPrefs.DOH_BRIDGE_PORT, true, 4500);
+                    if (!ready) {
+                        updateStrategyBadge(i, "ERR", COL_RED_BG, COL_RED);
+                        continue;
+                    }
+                    try { Thread.sleep(1600); } catch (InterruptedException ignored) {}
+
+                    DiagnosticsRunner.QuickScore qs = DiagnosticsRunner.runQuickBenchmark();
+                    int bg = qs.score == qs.total ? COL_GREEN_BG : (qs.score >= 4 ? COL_WARN_BG : COL_RED_BG);
+                    int fg = qs.score == qs.total ? COL_GREEN : (qs.score >= 4 ? COL_WARN : COL_RED);
+                    updateStrategyBadge(i, qs.score + "/" + qs.total + " · " + qs.avgMs + "мс", bg, fg);
+
+                    if (qs.score > bestScore || (qs.score == bestScore && qs.score >= 3 && qs.avgMs < bestMs)) {
+                        bestScore = qs.score;
+                        bestMs = qs.avgMs;
+                        bestIdx = i;
+                    }
+
+                    // Early-exit only on a fast 5/5 (including Discord CDN PNG body); otherwise compare speed
+                    if (qs.score == qs.total && qs.avgMs < 1100L) {
+                        alreadyRunningWinner = true;
+                        break;
+                    }
+                }
+
+                final boolean canceled = autoPickCancel.get();
+                final int winnerIdx = (canceled || bestScore < 2) ? originalIdx : bestIdx;
+                if (canceled || !alreadyRunningWinner) {
+                    startService(new Intent(MainActivity.this, ZapretVpnService.class).setAction(ZapretVpnService.ACTION_STOP));
+                    ZapretReconnectReceiver.waitForVpnExit(MainActivity.this, 3800L);
+                    startVpnWithStrategy(winnerIdx);
+                    waitPortState(AppPrefs.DOH_BRIDGE_PORT, true, 4500);
+                }
+
+                if (!canceled && AppPrefs.isAutoTgWithMain(MainActivity.this) && !tgActive) {
+                    startTgService();
+                }
+                bestIdx = winnerIdx;
+            } catch (Throwable t) {
+                fatalErr = t;
+            } finally {
+                // Always release UI lockout even on OS FGS restrictions or unexpected errors
+                suppressAutoHealUntil = System.currentTimeMillis() + 90_000L;
+                autoPickRunning.set(false);
+                final boolean canceledFinal = autoPickCancel.get();
+                final int finalWinnerIdx = bestIdx;
+                final int finalWinnerScore = Math.max(0, bestScore);
+                final Throwable finalErr = fatalErr;
                 runOnUiThread(() -> {
-                    String msg = "Тест " + (step + 1) + "/" + count + ": " + st.title;
-                    homeAutoPickStatus.setText(msg);
-                    homeAutoPickProgress.setProgress(step);
-                    stratProgressText.setText(msg);
-                    stratProgressBar.setProgress(step);
+                    if (isDestroyed()) return;
+                    homeAutoPickBar.setVisibility(View.GONE);
+                    stratProgressBar.setVisibility(View.GONE);
+                    stratProgressText.setVisibility(View.GONE);
+                    stratAutoPickBtn.setEnabled(true);
+                    stratAutoPickBtn.setText("Подобрать стратегию");
+                    AppPrefs.setStrategyIndexForTransport(MainActivity.this, cellular, finalWinnerIdx);
+                    refreshStrategyCards();
+                    updateHeroUi(null);
+                    if (finalErr != null) {
+                        Toast.makeText(MainActivity.this,
+                            "Автоподбор прерван: " + finalErr.getMessage(),
+                            Toast.LENGTH_LONG).show();
+                    } else if (canceledFinal) {
+                        Toast.makeText(MainActivity.this, "Автоподбор отменён", Toast.LENGTH_SHORT).show();
+                    } else {
+                        Toast.makeText(MainActivity.this,
+                            "Готово (" + finalWinnerScore + "/5, " + (cellular ? "4G" : "Wi-Fi") + "): "
+                                + StrategyCatalog.getByIndex(finalWinnerIdx).title,
+                            Toast.LENGTH_LONG).show();
+                        runLiveDiagnostics(false);
+                    }
                 });
-
-                startService(new Intent(MainActivity.this, ZapretVpnService.class).setAction(ZapretVpnService.ACTION_STOP));
-                waitPortState(AppPrefs.SOCKS_PORT, false, 2500);
-                try { Thread.sleep(200); } catch (InterruptedException ignored) {}
-
-                startVpnWithStrategy(i);
-                boolean ready = waitPortState(AppPrefs.DOH_BRIDGE_PORT, true, 4500);
-                if (!ready) {
-                    updateStrategyBadge(i, "ERR", COL_RED_BG, COL_RED);
-                    continue;
-                }
-                try { Thread.sleep(1800); } catch (InterruptedException ignored) {}
-
-                DiagnosticsRunner.QuickScore qs = DiagnosticsRunner.runQuickBenchmark();
-                int bg = qs.score == qs.total ? COL_GREEN_BG : (qs.score >= 3 ? COL_WARN_BG : COL_RED_BG);
-                int fg = qs.score == qs.total ? COL_GREEN : (qs.score >= 3 ? COL_WARN : COL_RED);
-                updateStrategyBadge(i, qs.score + "/" + qs.total + (qs.score == qs.total ? " ✓" : ""), bg, fg);
-
-                if (qs.score > bestScore || (qs.score == bestScore && qs.score >= 3 && qs.avgMs < bestMs)) {
-                    bestScore = qs.score;
-                    bestMs = qs.avgMs;
-                    bestIdx = i;
-                }
-
-                if (qs.score == qs.total) {
-                    alreadyRunningWinner = true;
-                    break;
-                }
             }
-
-            final boolean canceled = autoPickCancel.get();
-            final int winnerIdx = (canceled || bestScore < 2) ? originalIdx : bestIdx;
-            final int winnerScore = Math.max(0, bestScore);
-
-            if (canceled || !alreadyRunningWinner) {
-                startService(new Intent(MainActivity.this, ZapretVpnService.class).setAction(ZapretVpnService.ACTION_STOP));
-                waitPortState(AppPrefs.SOCKS_PORT, false, 2500);
-                try { Thread.sleep(200); } catch (InterruptedException ignored) {}
-                startVpnWithStrategy(winnerIdx);
-                waitPortState(AppPrefs.DOH_BRIDGE_PORT, true, 4500);
-            }
-
-            if (!canceled && AppPrefs.isAutoTgWithMain(MainActivity.this) && !tgActive) {
-                startTgService();
-            }
-
-            // Suppress immediate post-AutoPick AutoHeal broadcast loop for 90s
-            suppressAutoHealUntil = System.currentTimeMillis() + 90_000L;
-            autoPickRunning.set(false);
-            runOnUiThread(() -> {
-                homeAutoPickBar.setVisibility(View.GONE);
-                stratProgressBar.setVisibility(View.GONE);
-                stratProgressText.setVisibility(View.GONE);
-                stratAutoPickBtn.setEnabled(true);
-                stratAutoPickBtn.setText("Подобрать стратегию");
-                AppPrefs.setStrategyIndex(MainActivity.this, winnerIdx);
-                refreshStrategyCards();
-                updateHeroUi(null);
-                if (canceled) {
-                    Toast.makeText(MainActivity.this, "Автоподбор отменён", Toast.LENGTH_SHORT).show();
-                } else {
-                    Toast.makeText(MainActivity.this,
-                        "Готово (" + winnerScore + "/4): " + StrategyCatalog.getByIndex(winnerIdx).title,
-                        Toast.LENGTH_LONG).show();
-                    runLiveDiagnostics(false);
-                }
-            });
         }, "AutoPickWorker").start();
     }
 
@@ -1263,6 +1468,7 @@ public final class MainActivity extends Activity {
 
     private void resetResults() {
         ++connectionGeneration;
+        checkingGeneration = -1;
         dnsResult = null;
         resultCount.setText("");
         toolsDiagBtn.setEnabled(true);
@@ -1361,6 +1567,7 @@ public final class MainActivity extends Activity {
     // UI STATE UPDATERS
     // =========================================================================
     private void switchTab(int idx) {
+        currentTab = idx;
         for (int i = 0; i < 3; i++) {
             boolean sel = (i == idx);
             tabViews[i].setVisibility(sel ? View.VISIBLE : View.GONE);
@@ -1369,11 +1576,13 @@ public final class MainActivity extends Activity {
             navTabs[i].setSelected(sel);
             navTabs[i].setBackground(sel ? rounded(0xFF1B2E52, 0xFF2E4D85, dp(16)) : null);
         }
+        if (idx == 0) updateUptimeDisplay();
     }
 
     private void updateHeroUi(String customMsg) {
-        StrategyCatalog.Strategy st = StrategyCatalog.getByIndex(AppPrefs.getStrategyIndex(this));
-        homeStrategyChip.setText("Стратегия  " + st.title);
+        boolean cellular = isCurrentNetworkCellular();
+        StrategyCatalog.Strategy st = StrategyCatalog.getByIndex(AppPrefs.getStrategyIndexForTransport(this, cellular));
+        homeStrategyChip.setText((cellular ? "[4G] " : "[Wi-Fi] ") + st.title);
 
         boolean netWarn = vpnActive && (ZapretVpnService.NET_LOST.equals(vpnNetStatus)
             || ZapretVpnService.NET_RECOVERING.equals(vpnNetStatus));
@@ -1437,7 +1646,7 @@ public final class MainActivity extends Activity {
     }
 
     private void refreshStrategyCards() {
-        int sel = AppPrefs.getStrategyIndex(this);
+        int sel = AppPrefs.getStrategyIndexForTransport(this, isCurrentNetworkCellular());
         for (int i = 0; i < strategyCards.length; i++) {
             boolean active = (i == sel);
             strategyCards[i].setBackground(rounded(active ? COL_CARD_HI : COL_CARD, active ? COL_CYAN : COL_BORDER, dp(14)));
@@ -1446,10 +1655,176 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private boolean isCurrentNetworkCellular() {
+        try {
+            android.net.ConnectivityManager cm = (android.net.ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+            if (cm == null) return false;
+            boolean hasWifi = false, hasCell = false;
+            for (android.net.Network n : cm.getAllNetworks()) {
+                android.net.NetworkCapabilities nc = cm.getNetworkCapabilities(n);
+                if (nc == null) continue;
+                if (!nc.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)) continue;
+                if (!nc.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) continue;
+                if (nc.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI)
+                    || nc.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET)) hasWifi = true;
+                else if (nc.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR)) hasCell = true;
+            }
+            return hasCell && !hasWifi;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    private String formatDohModeLabel() {
+        int m = AppPrefs.getDohMode(this);
+        String name = m == AppPrefs.DOH_GOOGLE ? "Google (8.8.8.8)"
+            : m == AppPrefs.DOH_CLOUDFLARE ? "Cloudflare (1.1.1.1)"
+            : m == AppPrefs.DOH_ADGUARD ? "AdGuard (94.140.14.14)"
+            : "Авто (Google + CF + AdGuard)";
+        return "Встроенный DoH: " + name;
+    }
+
+    private String formatCustomAppsLabel() {
+        int cnt = AppPrefs.getCustomDirectApps(this).size();
+        return cnt > 0 ? ("Свои исключения приложений (" + cnt + ")") : "Выбрать свои приложения напрямую";
+    }
+
+    private void showDohProviderDialog() {
+        final String[] labels = new String[] {
+            "Авто (Google + Cloudflare + AdGuard)",
+            "Google DoH (8.8.8.8 / 8.8.4.4)",
+            "Cloudflare DoH (1.1.1.1)",
+            "AdGuard DoH (94.140.14.14)"
+        };
+        int cur = AppPrefs.getDohMode(this);
+        new android.app.AlertDialog.Builder(this)
+            .setTitle("Встроенный DNS-over-HTTPS")
+            .setSingleChoiceItems(labels, cur, (d, which) -> {
+                AppPrefs.setDohMode(this, which);
+                if (toolsDohModeBtn != null) toolsDohModeBtn.setText(formatDohModeLabel());
+                d.dismiss();
+                if (vpnActive) Toast.makeText(this, "Переподключите VPN для применения DoH", Toast.LENGTH_SHORT).show();
+            })
+            .setNegativeButton("Отмена", null)
+            .show();
+    }
+
+    private void showCustomStrategyDialog() {
+        android.widget.EditText input = new android.widget.EditText(this);
+        input.setHint("-r1+s -s1 -s5+s -a1 -At,r,s,c -o1 -r1+s -a1");
+        input.setText(AppPrefs.getCustomStrategyArgs(this));
+        FrameLayout wrap = new FrameLayout(this);
+        wrap.setPadding(dp(18), dp(8), dp(18), 0);
+        wrap.addView(input);
+        new android.app.AlertDialog.Builder(this)
+            .setTitle("Своя стратегия ByeDPI")
+            .setMessage("Введите аргументы ciadpi (без --ip, --port и -y). Например:\n-o1 -r1+s -a1 -At,r,s,c -d1+sm -s2+sm -a1")
+            .setView(wrap)
+            .setPositiveButton("Сохранить и применить", (d, w) -> {
+                String raw = input.getText().toString().trim();
+                String err = StrategyCatalog.validateCustomArgs(raw);
+                if (err != null) {
+                    Toast.makeText(this, err, Toast.LENGTH_LONG).show();
+                    return;
+                }
+                AppPrefs.setCustomStrategyArgs(this, raw);
+                applySelectedStrategy(StrategyCatalog.CUSTOM_STRATEGY_IDX);
+            })
+            .setNegativeButton("Отмена", null)
+            .show();
+    }
+
+    private void showCustomCfDomainDialog() {
+        android.widget.EditText input = new android.widget.EditText(this);
+        input.setSingleLine(true);
+        input.setHint("example.com (оставьте пустым для авто-пула)");
+        input.setText(AppPrefs.getTgCustomCfDomain(this));
+        FrameLayout wrap = new FrameLayout(this);
+        wrap.setPadding(dp(18), dp(8), dp(18), 0);
+        wrap.addView(input);
+        new android.app.AlertDialog.Builder(this)
+            .setTitle("Свой CF-домен для Telegram")
+            .setMessage("При наличии своего домена на Cloudflare с записями kws1..kws5 он будет использоваться первым для максимальной скорости медиа.")
+            .setView(wrap)
+            .setPositiveButton("Сохранить", (d, w) -> {
+                AppPrefs.setTgCustomCfDomain(this, input.getText().toString());
+                if (tgActive) {
+                    startService(new Intent(this, TgWsProxyService.class).setAction(TgWsProxyService.ACTION_STOP));
+                    uiHandler.postDelayed(this::startTgService, 350);
+                }
+                Toast.makeText(this, "Сохранено", Toast.LENGTH_SHORT).show();
+            })
+            .setNeutralButton("Сбросить", (d, w) -> {
+                AppPrefs.setTgCustomCfDomain(this, "");
+                if (tgActive) {
+                    startService(new Intent(this, TgWsProxyService.class).setAction(TgWsProxyService.ACTION_STOP));
+                    uiHandler.postDelayed(this::startTgService, 350);
+                }
+            })
+            .setNegativeButton("Отмена", null)
+            .show();
+    }
+
+    private void showCustomAppsPickerDialog() {
+        Toast.makeText(this, "Загрузка списка приложений...", Toast.LENGTH_SHORT).show();
+        new Thread(() -> {
+            PackageManager pm = getPackageManager();
+            Intent q = new Intent(Intent.ACTION_MAIN, null).addCategory(Intent.CATEGORY_LAUNCHER);
+            java.util.List<android.content.pm.ResolveInfo> riList = pm.queryIntentActivities(q, 0);
+            java.util.Map<String, String> pkgToLabel = new java.util.HashMap<>();
+            String selfPkg = getPackageName();
+            for (android.content.pm.ResolveInfo ri : riList) {
+                String pkg = ri.activityInfo != null ? ri.activityInfo.packageName : null;
+                if (pkg == null || selfPkg.equals(pkg) || pkgToLabel.containsKey(pkg)) continue;
+                CharSequence lbl = ri.loadLabel(pm);
+                pkgToLabel.put(pkg, lbl != null ? lbl.toString() : pkg);
+            }
+            java.util.List<java.util.Map.Entry<String, String>> entries = new java.util.ArrayList<>(pkgToLabel.entrySet());
+            entries.sort((a, b) -> a.getValue().compareToIgnoreCase(b.getValue()));
+
+            final String[] pkgs = new String[entries.size()];
+            final String[] names = new String[entries.size()];
+            final boolean[] checked = new boolean[entries.size()];
+            java.util.Set<String> saved = AppPrefs.getCustomDirectApps(MainActivity.this);
+            for (int i = 0; i < entries.size(); i++) {
+                pkgs[i] = entries.get(i).getKey();
+                names[i] = entries.get(i).getValue();
+                checked[i] = saved.contains(pkgs[i]);
+            }
+            runOnUiThread(() -> {
+                if (isDestroyed()) return;
+                if (pkgs.length == 0) {
+                    Toast.makeText(MainActivity.this, "Приложения не найдены", Toast.LENGTH_SHORT).show();
+                    return;
+                }
+                new android.app.AlertDialog.Builder(MainActivity.this)
+                    .setTitle("Приложения в обход VPN (напрямую)")
+                    .setMultiChoiceItems(names, checked, (d, which, isChecked) -> checked[which] = isChecked)
+                    .setPositiveButton("Сохранить", (d, w) -> {
+                        java.util.Set<String> chosen = new java.util.LinkedHashSet<>();
+                        for (int i = 0; i < pkgs.length; i++) if (checked[i]) chosen.add(pkgs[i]);
+                        AppPrefs.setCustomDirectApps(MainActivity.this, chosen);
+                        if (toolsCustomAppsBtn != null) toolsCustomAppsBtn.setText(formatCustomAppsLabel());
+                        Toast.makeText(MainActivity.this,
+                            vpnActive ? "Сохранено — переподключите VPN для применения" : "Сохранено",
+                            Toast.LENGTH_LONG).show();
+                    })
+                    .setNegativeButton("Отмена", null)
+                    .show();
+            });
+        }, "AppListLoader").start();
+    }
+
     private void refreshDnsBanner() {
         if (vpnActive) {
+            if (Build.VERSION.SDK_INT >= 28 && privateDnsServerHost != null && !privateDnsServerHost.isEmpty()) {
+                homeDnsBanner.setText("Частный DNS (" + privateDnsServerHost + ") мешает ротации IP\nОтключить в Android (встроенный DoH быстрее)  ›");
+                homeDnsBanner.setTextColor(COL_WARN);
+                homeDnsBanner.setBackground(rounded(COL_WARN_BG, COL_BORDER, dp(12)));
+                return;
+            }
             homeDnsBanner.setText((dnsResult == null ? "DNS ещё не проверен" : "DNS YouTube · " + dnsResult)
-                + (Build.VERSION.SDK_INT >= 28 ? "\nНастроить частный DNS  ›" : ""));
+                + (Build.VERSION.SDK_INT >= 28 ? "  ·  встроенный DoH" : ""));
             boolean confirmed = dnsResult != null && dnsOk;
             homeDnsBanner.setTextColor(confirmed ? COL_GREEN : COL_WARN);
             homeDnsBanner.setBackground(rounded(confirmed ? COL_GREEN_BG : COL_WARN_BG, COL_BORDER, dp(12)));
@@ -1461,16 +1836,9 @@ public final class MainActivity extends Activity {
     }
 
     private void startOrbPulse() {
-        if (orbPulseAnim != null && orbPulseAnim.isRunning()) return;
-        orbPulseAnim = ObjectAnimator.ofPropertyValuesHolder(
-            orbOuterGlow,
-            PropertyValuesHolder.ofFloat("scaleX", 1.0f, 1.025f),
-            PropertyValuesHolder.ofFloat("scaleY", 1.0f, 1.025f)
-        );
-        orbPulseAnim.setDuration(2100);
-        orbPulseAnim.setRepeatCount(ValueAnimator.INFINITE);
-        orbPulseAnim.setRepeatMode(ValueAnimator.REVERSE);
-        orbPulseAnim.start();
+        // Keep the orb glow crisp and static at steady state so 120 Hz AMOLED devices
+        // avoid burning RenderThread/GPU CPU continuously while the app is open.
+        stopOrbPulse();
     }
 
     private void stopOrbPulse() {
@@ -1479,14 +1847,17 @@ public final class MainActivity extends Activity {
             orbPulseAnim = null;
         }
         if (orbOuterGlow != null) {
+            orbOuterGlow.setAlpha(1.0f);
             orbOuterGlow.setScaleX(1.0f);
             orbOuterGlow.setScaleY(1.0f);
+            orbOuterGlow.setLayerType(View.LAYER_TYPE_NONE, null);
         }
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        privateDnsServerHost = null;
         String status = "Встроенный DNS через HTTPS";
         if (Build.VERSION.SDK_INT >= 28) {
             status = "Режим DNS определяется системой";
@@ -1495,12 +1866,20 @@ public final class MainActivity extends Activity {
                 android.net.LinkProperties link = cm.getLinkProperties(cm.getActiveNetwork());
                 if (link != null) {
                     String server = link.getPrivateDnsServerName();
-                    status = link.isPrivateDnsActive() ? "Частный DNS · " + (server == null ? "автоматически" : server)
-                        : "Частный DNS сейчас не активен";
+                    if (link.isPrivateDnsActive() && server != null && !server.isEmpty()) {
+                        privateDnsServerHost = server;
+                        status = "Частный DNS · " + server + " (рекомендуем Выкл — встроенный DoH быстрее)";
+                    } else if (link.isPrivateDnsActive()) {
+                        status = "Частный DNS · автоматически";
+                    } else {
+                        status = "Частный DNS выключен · работает встроенный DoH";
+                    }
                 }
             } catch (RuntimeException ignored) {}
         }
         dnsStatus.setText(status);
+        refreshBatteryStatus();
+        refreshDnsBanner();
         if (pendingInstallApk != null && pendingInstallApk.isFile()) {
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || getPackageManager().canRequestPackageInstalls()) {
                 java.io.File apkToInstall = pendingInstallApk;
@@ -1513,6 +1892,28 @@ public final class MainActivity extends Activity {
             uiHandler.postDelayed(() -> runUpdateCheck(true), 1200L);
         }
         maybeShowDnsHelp();
+    }
+
+    private void refreshBatteryStatus() {
+        if (batteryStatus == null || batteryBtn == null) return;
+        boolean ignoring = false;
+        try {
+            android.os.PowerManager pm = (android.os.PowerManager) getSystemService(POWER_SERVICE);
+            ignoring = pm != null && pm.isIgnoringBatteryOptimizations(getPackageName());
+        } catch (Throwable ignored) {}
+        if (ignoring) {
+            batteryStatus.setText("Батарея · без ограничений (автопереподключение надёжно)");
+            batteryStatus.setTextColor(COL_GREEN);
+            batteryBtn.setText("Параметры экономии заряда");
+            batteryBtn.setBackground(rounded(COL_BTN_DARK, COL_BORDER, dp(12)));
+            batteryBtn.setTextColor(COL_SUB);
+        } else {
+            batteryStatus.setText("Ограничено Android — при сне система может остановить фоновый перезапуск VPN.\nВыберите Zapret MODIF → «Без ограничений».");
+            batteryStatus.setTextColor(COL_WARN);
+            batteryBtn.setText("Разрешить работу без ограничений");
+            batteryBtn.setBackground(rounded(COL_WARN_BG, COL_WARN, dp(12)));
+            batteryBtn.setTextColor(COL_WARN);
+        }
     }
 
     // =========================================================================
@@ -1643,8 +2044,7 @@ public final class MainActivity extends Activity {
                             Toast.LENGTH_LONG).show();
                     }
                 });
-            } catch (Exception e) {
-                updateBusy.set(false);
+            } catch (Throwable e) {
                 final boolean canceled = updateCancel.get();
                 runOnUiThread(() -> {
                     if (isDestroyed()) return;
@@ -1659,6 +2059,8 @@ public final class MainActivity extends Activity {
                         : "Ошибка загрузки: " + e.getMessage());
                     toolsUpdateStatus.setTextColor(canceled ? COL_SUB : COL_RED);
                 });
+            } finally {
+                updateBusy.set(false);
             }
         }, "AppUpdateDownload").start();
     }
@@ -1708,27 +2110,71 @@ public final class MainActivity extends Activity {
             .setTitle("Частный DNS").setNegativeButton("Закрыть", null);
         if (Build.VERSION.SDK_INT < 28) {
             dialog.setMessage("На Android 8 работает встроенный DNS приложения. Системная настройка доступна с Android 9.");
+        } else if (privateDnsServerHost != null && !privateDnsServerHost.isEmpty()) {
+            dialog.setMessage("Сейчас включён «Частный DNS-сервер»: " + privateDnsServerHost
+                + "\n\nКогда он включён вручную, Android обходит наш встроенный DoH — из-за этого не работает ротация заблокированных IP и замедляются российские сайты.\n\nПуть на вашем устройстве:\n"
+                + DnsAdvice.oemDnsPathHint(Build.MANUFACTURER, Build.BRAND))
+                .setPositiveButton("Открыть настройки DNS", (d, w) -> openPrivateDnsSettingsOnly());
         } else {
-            dialog.setMessage((dnsResult != null && !dnsOk ? "Проверка DNS не прошла.\n" : "")
-                + dnsStatus.getText() + "\n\nВыберите сервер. Его имя скопируется. В настройках найдите «Частный DNS» или «Персональный DNS», выберите имя провайдера, вставьте адрес и сохраните.\n\nИзменение затронет весь телефон. Если сеть перестанет работать, верните прежний режим.")
-                .setPositiveButton("dns.google", (d,w) -> openPrivateDnsHelper("dns.google"))
-                .setNeutralButton("Cloudflare", (d,w) -> openPrivateDnsHelper("one.one.one.one"));
+            dialog.setMessage(dnsStatus.getText()
+                + "\n\nВстроенный DoH (Google / Cloudflare / AdGuard) уже активен — менять системный DNS не требуется. Рекомендуем оставить «Частный DNS-сервер» в режиме «Выключен».")
+                .setPositiveButton("Открыть настройки DNS", (d, w) -> openPrivateDnsSettingsOnly());
         }
         dialog.show();
+    }
+
+    private boolean launchPrivateDnsScreen() {
+        if (Build.VERSION.SDK_INT < 28) return false;
+        // 1. Standard Android 9+ Private DNS screen (Pixel, Samsung, Lineage, etc.)
+        try {
+            startActivity(new Intent("android.settings.PRIVATE_DNS_SETTINGS"));
+            returningFromDns = true;
+            return true;
+        } catch (android.content.ActivityNotFoundException | SecurityException ignored) {}
+
+        // 2. TECNO / Infinix / itel (HiOS/XOS): "Частный DNS-сервер" lives under
+        //    "Точка доступа и подключения" (ConnectedDeviceDashboardActivity), NOT WIRELESS_SETTINGS!
+        if (DnsAdvice.isTranssion(Build.MANUFACTURER, Build.BRAND)) {
+            try {
+                Intent conn = new Intent();
+                conn.setClassName(DnsAdvice.TRANSSION_CONNECTIONS_PKG, DnsAdvice.TRANSSION_CONNECTIONS_CLS);
+                conn.putExtra(":settings:fragment_args_key", "private_dns_settings");
+                startActivity(conn);
+                returningFromDns = true;
+                Toast.makeText(this, "Прокрутите вниз → «Частный DNS-сервер»", Toast.LENGTH_LONG).show();
+                return true;
+            } catch (android.content.ActivityNotFoundException | SecurityException ignored) {}
+        }
+
+        // 3. Fallback: try ConnectedDeviceDashboardActivity on other OEMs if WIRELESS_SETTINGS lacks DNS,
+        //    then standard WIRELESS_SETTINGS -> SETTINGS.
+        for (String action : DnsAdvice.settingsActions(Build.VERSION.SDK_INT)) {
+            if ("android.settings.PRIVATE_DNS_SETTINGS".equals(action)) continue;
+            try {
+                startActivity(new Intent(action));
+                returningFromDns = true;
+                Toast.makeText(this, "В настройках найдите «Частный DNS-сервер»", Toast.LENGTH_LONG).show();
+                return true;
+            } catch (android.content.ActivityNotFoundException | SecurityException ignored) {}
+        }
+        return false;
+    }
+
+    private void openPrivateDnsSettingsOnly() {
+        if (Build.VERSION.SDK_INT < 28) return;
+        if (!launchPrivateDnsScreen()) {
+            Toast.makeText(this, "Откройте настройки телефона и найдите «Частный DNS-сервер»", Toast.LENGTH_LONG).show();
+        }
     }
 
     private void openPrivateDnsHelper(String hostname) {
         if (Build.VERSION.SDK_INT < 28) return;
         copyClip("Private DNS", hostname);
-        Toast.makeText(this, "Скопировано " + hostname + ". В поиске настроек введите DNS", Toast.LENGTH_LONG).show();
-        for (String action : DnsAdvice.settingsActions(Build.VERSION.SDK_INT)) {
-            try {
-                startActivity(new Intent(action));
-                returningFromDns = true;
-                return;
-            } catch (android.content.ActivityNotFoundException | SecurityException ignored) {}
+        if (!launchPrivateDnsScreen()) {
+            Toast.makeText(this, "Скопировано " + hostname + ". Найдите «Частный DNS-сервер» в настройках", Toast.LENGTH_LONG).show();
+        } else {
+            Toast.makeText(this, "Скопировано " + hostname + " — вставьте в «Частный DNS-сервер»", Toast.LENGTH_LONG).show();
         }
-        Toast.makeText(this, "Откройте настройки телефона и найдите DNS", Toast.LENGTH_LONG).show();
     }
 
     private void copyClip(String label, String text) {
