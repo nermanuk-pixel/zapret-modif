@@ -1,9 +1,6 @@
 package com.zapretmodif.app;
 
 import android.Manifest;
-import android.animation.ObjectAnimator;
-import android.animation.PropertyValuesHolder;
-import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.content.BroadcastReceiver;
 import android.content.ClipData;
@@ -53,16 +50,13 @@ public final class MainActivity extends Activity {
     private static final int COL_BG = 0xFF090D19;
     private static final int COL_CARD = 0xFF131C2D;
     private static final int COL_CARD_HI = 0xFF14223B;
-    private static final int COL_NAV_CAPSULE = 0xFF111A2E;
     private static final int COL_BORDER = 0xFF233047;
     private static final int COL_DIVIDER = 0xFF1A253B;
     private static final int COL_TEXT = 0xFFF8FAFC;
     private static final int COL_SUB = 0xFFA4B3CB;
     private static final int COL_BLUE = 0xFF395FDB;
-    private static final int COL_BLUE_DARK = 0xFF1D4ED8;
     private static final int COL_CYAN = 0xFF96BAFF;
     private static final int COL_GREEN = 0xFF56DFC2;
-    private static final int COL_GREEN_DARK = 0xFF047857;
     private static final int COL_GREEN_BG = 0xFF0A271F;
     private static final int COL_RED = 0xFFFF8194;
     private static final int COL_RED_BG = 0xFF2B1019;
@@ -106,6 +100,7 @@ public final class MainActivity extends Activity {
     private final AtomicBoolean updateBusy = new AtomicBoolean(false);
     private final AtomicBoolean updateCancel = new AtomicBoolean(false);
     private volatile AppUpdater.UpdateInfo availableUpdate;
+    private volatile java.io.File downloadedUpdateApk;
     private volatile java.io.File pendingInstallApk;
     private boolean autoUpdateCheckedOnce = false;
     private long lastUpdateCheckOkAt = 0L;
@@ -127,12 +122,15 @@ public final class MainActivity extends Activity {
     private LinearLayout orbCore;
     private TextView orbMainLabel;
     private TextView orbSubLabel;
-    private ObjectAnimator orbPulseAnim;
     private TextView homeStrategyChip;
     private LinearLayout homeAutoPickBar;
     private TextView homeAutoPickStatus;
     private ProgressBar homeAutoPickProgress;
-    private TextView homeUpdateBanner;
+    private LinearLayout updateBannerCard;
+    private TextView updateBannerTitle;
+    private TextView updateBannerSub;
+    private TextView updateBannerBtn;
+    private ProgressBar updateBannerProgress;
     private TextView homeDnsBanner;
 
     private static final class MetricTile {
@@ -221,6 +219,9 @@ public final class MainActivity extends Activity {
                     resetResults();
                     uiHandler.postDelayed(() -> runLiveDiagnostics(false), 450);
                 } else if (vpnActive && !wasActive && !autoPickRunning.get()) {
+                    if (AppPrefs.isAutoCheckUpdates(MainActivity.this) && lastUpdateCheckOkAt == 0L && availableUpdate == null) {
+                        uiHandler.postDelayed(() -> runUpdateCheck(true, false), 1800L);
+                    }
                     if (AppPrefs.isAutoCheckOnConnect(MainActivity.this) && System.currentTimeMillis() >= suppressAutoHealUntil) {
                         uiHandler.postDelayed(() -> verifyOrAutoHealStrategy(), 2200);
                     } else {
@@ -244,7 +245,7 @@ public final class MainActivity extends Activity {
         new Thread(() -> AppUpdater.cleanupInstalledUpdate(getApplicationContext()), "UpdateCleanup").start();
         if (AppPrefs.isAutoCheckUpdates(this) && !autoUpdateCheckedOnce) {
             autoUpdateCheckedOnce = true;
-            uiHandler.postDelayed(() -> runUpdateCheck(true), 2400L);
+            uiHandler.postDelayed(() -> runUpdateCheck(true, false), 1200L);
         }
     }
 
@@ -269,7 +270,6 @@ public final class MainActivity extends Activity {
     @Override
     protected void onStop() {
         TgWsProxyService.setUiActive(false);
-        stopOrbPulse();
         uiHandler.removeCallbacks(uptimeTicker);
         try { unregisterReceiver(stateReceiver); } catch (Exception ignored) {}
         super.onStop();
@@ -277,7 +277,6 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
-        stopOrbPulse();
         uiHandler.removeCallbacksAndMessages(null);
         autoPickCancel.set(true);
         updateCancel.set(true);
@@ -398,6 +397,14 @@ public final class MainActivity extends Activity {
         verPill.setTypeface(Typeface.DEFAULT_BOLD);
         verPill.setPadding(dp(7), dp(2), dp(7), dp(2));
         verPill.setBackground(rounded(0xFF1F2C48, 0, dp(7)));
+        verPill.setOnClickListener(v -> {
+            if (availableUpdate != null || downloadedUpdateApk != null) {
+                onUpdateBannerClick();
+            } else {
+                switchTab(2);
+                runUpdateCheck(false, true);
+            }
+        });
         LinearLayout.LayoutParams vLp = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT);
         vLp.setMargins(dp(8), 0, 0, 0);
         brandRow.addView(verPill, vLp);
@@ -428,6 +435,52 @@ public final class MainActivity extends Activity {
         uptimeText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
         uptimeText.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
         clockPill.addView(uptimeText);
+
+        // --- GLOBAL AUTO-UPDATE BANNER (visible on all tabs when a newer GitHub release is available) ---
+        updateBannerCard = new LinearLayout(this);
+        updateBannerCard.setOrientation(LinearLayout.VERTICAL);
+        updateBannerCard.setPadding(dp(13), dp(10), dp(13), dp(10));
+        updateBannerCard.setBackground(rounded(COL_GREEN_BG, COL_GREEN, dp(16)));
+        updateBannerCard.setVisibility(View.GONE);
+        updateBannerCard.setOnClickListener(v -> onUpdateBannerClick());
+
+        LinearLayout bannerRow = new LinearLayout(this);
+        bannerRow.setOrientation(LinearLayout.HORIZONTAL);
+        bannerRow.setGravity(Gravity.CENTER_VERTICAL);
+        updateBannerCard.addView(bannerRow, matchWrap(0, 0, 0, 0));
+
+        LinearLayout bannerTextCol = new LinearLayout(this);
+        bannerTextCol.setOrientation(LinearLayout.VERTICAL);
+        bannerRow.addView(bannerTextCol, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+
+        updateBannerTitle = new TextView(this);
+        updateBannerTitle.setTextColor(COL_GREEN);
+        updateBannerTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        updateBannerTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        bannerTextCol.addView(updateBannerTitle);
+
+        updateBannerSub = new TextView(this);
+        updateBannerSub.setTextColor(0xFFD5F5EC);
+        updateBannerSub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11);
+        updateBannerSub.setPadding(0, dp(2), dp(8), 0);
+        bannerTextCol.addView(updateBannerSub);
+
+        updateBannerBtn = new TextView(this);
+        updateBannerBtn.setText("Обновить");
+        updateBannerBtn.setTextColor(COL_BG);
+        updateBannerBtn.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        updateBannerBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        updateBannerBtn.setPadding(dp(12), dp(7), dp(12), dp(7));
+        updateBannerBtn.setBackground(rounded(COL_GREEN, COL_GREEN, dp(11)));
+        updateBannerBtn.setOnClickListener(v -> onUpdateBannerActionClick());
+        bannerRow.addView(updateBannerBtn);
+
+        updateBannerProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        updateBannerProgress.setMax(100);
+        updateBannerProgress.setVisibility(View.GONE);
+        updateBannerCard.addView(updateBannerProgress, matchWrap(0, dp(8), 0, 0));
+
+        outer.addView(updateBannerCard, matchWrap(dp(16), 0, dp(16), dp(8)));
 
         // --- TAB CONTENT STACK ---
         FrameLayout contentHost = new FrameLayout(this);
@@ -513,23 +566,6 @@ public final class MainActivity extends Activity {
         box.setGravity(Gravity.CENTER_HORIZONTAL);
         box.setPadding(dp(16), dp(4), dp(16), dp(14));
         sv.addView(box);
-
-        // --- PROMINENT TOP AUTO-UPDATE BANNER (pops in automatically when GitHub has a newer APK) ---
-        homeUpdateBanner = new TextView(this);
-        homeUpdateBanner.setTextColor(COL_GREEN);
-        homeUpdateBanner.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f);
-        homeUpdateBanner.setTypeface(Typeface.DEFAULT_BOLD);
-        homeUpdateBanner.setPadding(dp(14), dp(11), dp(14), dp(11));
-        homeUpdateBanner.setBackground(rounded(COL_GREEN_BG, COL_GREEN, dp(14)));
-        homeUpdateBanner.setVisibility(View.GONE);
-        homeUpdateBanner.setOnClickListener(v -> {
-            if (availableUpdate != null && !updateBusy.get()) {
-                showUpdateConfirmDialog(availableUpdate);
-            } else {
-                switchTab(2);
-            }
-        });
-        box.addView(homeUpdateBanner, matchWrap(0, 0, 0, dp(10)));
 
         signal = new SignalPanel(this);
         signal.setOrientation(LinearLayout.VERTICAL);
@@ -837,6 +873,53 @@ public final class MainActivity extends Activity {
         heading.setTextColor(COL_TEXT);
         heading.setTypeface(Typeface.DEFAULT_BOLD);
         box.addView(heading, matchWrap(0,0,0,dp(14)));
+
+        // --- IN-APP APK AUTO-UPDATER & REPOSITORY ---
+        LinearLayout updCard = makeCard();
+        box.addView(updCard, matchWrap(0, 0, 0, dp(12)));
+
+        TextView updTitle = new TextView(this);
+        updTitle.setText("Обновления · v" + AppUpdater.getCurrentVersionName(this));
+        updTitle.setTextColor(COL_TEXT);
+        updTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
+        updTitle.setTypeface(Typeface.DEFAULT_BOLD);
+        updCard.addView(updTitle);
+
+        TextView repoChip = new TextView(this);
+        repoChip.setText("GitHub · " + AppUpdater.DEFAULT_GITHUB_REPO + "  ↗");
+        repoChip.setTextColor(COL_CYAN);
+        repoChip.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        repoChip.setTypeface(Typeface.DEFAULT_BOLD);
+        repoChip.setPadding(dp(10), dp(6), dp(10), dp(6));
+        repoChip.setBackground(rounded(0xFF0E1B30, 0xFF28426B, dp(10)));
+        repoChip.setOnClickListener(v -> showRepositoryDialog());
+        updCard.addView(repoChip, matchWrap(0, dp(8), 0, 0));
+
+        toolsUpdateStatus = new TextView(this);
+        toolsUpdateStatus.setText("Автообновление из официального репозитория с проверкой SHA-256");
+        toolsUpdateStatus.setTextColor(COL_SUB);
+        toolsUpdateStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
+        toolsUpdateStatus.setPadding(0, dp(8), 0, dp(10));
+        updCard.addView(toolsUpdateStatus);
+
+        toolsUpdateProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        toolsUpdateProgress.setMax(100);
+        toolsUpdateProgress.setVisibility(View.GONE);
+        updCard.addView(toolsUpdateProgress, matchWrap(0, 0, 0, dp(10)));
+
+        LinearLayout updRow = new LinearLayout(this);
+        updRow.setOrientation(LinearLayout.HORIZONTAL);
+        updCard.addView(updRow);
+
+        toolsUpdateActionBtn = makeBtn("Обновить", COL_BLUE, Color.WHITE);
+        toolsUpdateActionBtn.setOnClickListener(v -> onUpdateButtonClick());
+        updRow.addView(toolsUpdateActionBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.25f));
+        updRow.addView(new View(this), new LinearLayout.LayoutParams(dp(8), 1));
+
+        toolsUpdateSourceBtn = makeBtn("Источник", COL_BTN_DARK, COL_CYAN);
+        toolsUpdateSourceBtn.setOnClickListener(v -> showRepositoryDialog());
+        updRow.addView(toolsUpdateSourceBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.95f));
+
         LinearLayout routeCard = makeCard();
         box.addView(routeCard, matchWrap(0, 0, 0, dp(12)));
         addSwitchRow(routeCard, "Российские приложения напрямую",
@@ -942,42 +1025,6 @@ public final class MainActivity extends Activity {
         addSwitchRow(autoCard, "Автозапуск VPN после перезагрузки",
             "Автоматически включает обход при старте телефона (также поддерживается Постоянная VPN Android)",
             AppPrefs.isAutoBootVpn(this), v -> AppPrefs.setAutoBootVpn(this, v));
-
-        // --- IN-APP APK AUTO-UPDATER ---
-        LinearLayout updCard = makeCard();
-        box.addView(updCard, matchWrap(0, 0, 0, dp(12)));
-
-        TextView updTitle = new TextView(this);
-        updTitle.setText("Обновления APK · v" + AppUpdater.getCurrentVersionName(this));
-        updTitle.setTextColor(COL_TEXT);
-        updTitle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
-        updTitle.setTypeface(Typeface.DEFAULT_BOLD);
-        updCard.addView(updTitle);
-
-        toolsUpdateStatus = new TextView(this);
-        toolsUpdateStatus.setText("GitHub (" + AppUpdater.DEFAULT_GITHUB_REPO + ") · докачка при обрыве сигнала");
-        toolsUpdateStatus.setTextColor(COL_SUB);
-        toolsUpdateStatus.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
-        toolsUpdateStatus.setPadding(0, dp(6), 0, dp(10));
-        updCard.addView(toolsUpdateStatus);
-
-        toolsUpdateProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
-        toolsUpdateProgress.setMax(100);
-        toolsUpdateProgress.setVisibility(View.GONE);
-        updCard.addView(toolsUpdateProgress, matchWrap(0, 0, 0, dp(10)));
-
-        LinearLayout updRow = new LinearLayout(this);
-        updRow.setOrientation(LinearLayout.HORIZONTAL);
-        updCard.addView(updRow);
-
-        toolsUpdateActionBtn = makeBtn("Проверить обновления", COL_BLUE, Color.WHITE);
-        toolsUpdateActionBtn.setOnClickListener(v -> onUpdateButtonClick());
-        updRow.addView(toolsUpdateActionBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.35f));
-        updRow.addView(new View(this), new LinearLayout.LayoutParams(dp(8), 1));
-
-        toolsUpdateSourceBtn = makeBtn("Источник", COL_BTN_DARK, COL_CYAN);
-        toolsUpdateSourceBtn.setOnClickListener(v -> showUpdateSourceDialog());
-        updRow.addView(toolsUpdateSourceBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.85f));
 
         // --- TELEGRAM TG-WS-PROXY ---
         LinearLayout tgCard = makeCard();
@@ -1136,24 +1183,9 @@ public final class MainActivity extends Activity {
         dnsCard.addView(dnsStatus);
         if (Build.VERSION.SDK_INT < 28) return sv;
 
-        Button openDnsBtn = makeBtn("Открыть «Частный DNS-сервер»", COL_BLUE, Color.WHITE);
+        Button openDnsBtn = makeBtn("Открыть «Частный DNS-сервер»", COL_BTN_DARK, COL_CYAN);
         openDnsBtn.setOnClickListener(v -> openPrivateDnsSettingsOnly());
-        dnsCard.addView(openDnsBtn, matchWrap(0, 0, 0, dp(8)));
-
-        LinearLayout dnsRow = new LinearLayout(this);
-        boolean narrow = getResources().getConfiguration().screenWidthDp < 330
-            || getResources().getConfiguration().fontScale > 1.15f;
-        dnsRow.setOrientation(narrow ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
-        dnsCard.addView(dnsRow);
-
-        Button cfDns = makeBtn("one.one.one.one", COL_BTN_DARK, COL_CYAN);
-        cfDns.setOnClickListener(v -> openPrivateDnsHelper("one.one.one.one"));
-        dnsRow.addView(cfDns, narrow ? matchWrap(0,0,0,0) : new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
-        dnsRow.addView(new View(this), new LinearLayout.LayoutParams(dp(8), dp(8)));
-
-        Button gDns = makeBtn("dns.google", COL_BTN_DARK, COL_TEXT);
-        gDns.setOnClickListener(v -> openPrivateDnsHelper("dns.google"));
-        dnsRow.addView(gDns, narrow ? matchWrap(0,0,0,0) : new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f));
+        dnsCard.addView(openDnsBtn, matchWrap(0, 0, 0, 0));
 
         return sv;
     }
@@ -1589,20 +1621,17 @@ public final class MainActivity extends Activity {
         signal.tint(vpnTransitioning || netWarn ? COL_WARN : vpnActive ? COL_GREEN : COL_CYAN);
         orbCore.setContentDescription(vpnActive ? "Отключить VPN" : "Включить VPN");
         if (vpnTransitioning) {
-            stopOrbPulse();
             orbOuterGlow.setBackground(circle(0x28F59E0B, COL_WARN, dp(2)));
             orbCore.setBackground(gradientCircle(0xFFFFDF92, COL_WARN, COL_WARN));
             orbMainLabel.setText(vpnActive ? "Отключение" : "Запуск…");
             orbSubLabel.setText(customMsg != null ? customMsg : "Поднимаем DoH + DPI");
         } else if (vpnActive && ZapretVpnService.NET_LOST.equals(vpnNetStatus)) {
-            stopOrbPulse();
             orbOuterGlow.setBackground(circle(0x28F59E0B, COL_WARN, dp(2)));
             orbCore.setBackground(gradientCircle(0xFFFFDF92, COL_WARN, COL_WARN));
             orbMainLabel.setText("Нет сигнала");
             orbSubLabel.setText("Жду сеть — переподключу сам");
             refreshDnsBanner();
         } else if (vpnActive && ZapretVpnService.NET_RECOVERING.equals(vpnNetStatus)) {
-            stopOrbPulse();
             orbOuterGlow.setBackground(circle(0x28F59E0B, COL_WARN, dp(2)));
             orbCore.setBackground(gradientCircle(0xFFFFDF92, COL_WARN, COL_WARN));
             orbMainLabel.setText("Сеть вернулась");
@@ -1613,10 +1642,8 @@ public final class MainActivity extends Activity {
             orbCore.setBackground(gradientCircle(0xFFAEFFE7, 0xFF2EC7B1, 0xFF9CFFE0));
             orbMainLabel.setText("VPN включён");
             orbSubLabel.setText(tgActive ? "Telegram подключён" : "Нажмите для отключения");
-            startOrbPulse();
             refreshDnsBanner();
         } else {
-            stopOrbPulse();
             orbOuterGlow.setBackground(circle(0x282563EB, 0x8838BDF8, dp(2)));
             orbCore.setBackground(gradientCircle(0xFFD1E4FF, 0xFF739DFF, 0xFFB8D2FF));
             orbMainLabel.setText("VPN выключен");
@@ -1835,25 +1862,6 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void startOrbPulse() {
-        // Keep the orb glow crisp and static at steady state so 120 Hz AMOLED devices
-        // avoid burning RenderThread/GPU CPU continuously while the app is open.
-        stopOrbPulse();
-    }
-
-    private void stopOrbPulse() {
-        if (orbPulseAnim != null) {
-            orbPulseAnim.cancel();
-            orbPulseAnim = null;
-        }
-        if (orbOuterGlow != null) {
-            orbOuterGlow.setAlpha(1.0f);
-            orbOuterGlow.setScaleX(1.0f);
-            orbOuterGlow.setScaleY(1.0f);
-            orbOuterGlow.setLayerType(View.LAYER_TYPE_NONE, null);
-        }
-    }
-
     @Override
     protected void onResume() {
         super.onResume();
@@ -1889,7 +1897,7 @@ public final class MainActivity extends Activity {
         }
         if (AppPrefs.isAutoCheckUpdates(this) && autoUpdateCheckedOnce && !updateBusy.get()
             && availableUpdate == null && (System.currentTimeMillis() - lastUpdateCheckOkAt > 1_800_000L)) {
-            uiHandler.postDelayed(() -> runUpdateCheck(true), 1200L);
+            uiHandler.postDelayed(() -> runUpdateCheck(true, false), 1200L);
         }
         maybeShowDnsHelp();
     }
@@ -1917,48 +1925,96 @@ public final class MainActivity extends Activity {
     }
 
     // =========================================================================
-    // IN-APP APK AUTO-UPDATER
+    // IN-APP APK AUTO-UPDATER & REPOSITORY LINK
     // =========================================================================
+    private void onUpdateBannerClick() {
+        if (updateBusy.get()) {
+            switchTab(2);
+            return;
+        }
+        java.io.File readyApk = downloadedUpdateApk;
+        if (readyApk != null && readyApk.isFile()) {
+            launchInstallOrAskPerm(readyApk);
+            return;
+        }
+        AppUpdater.UpdateInfo info = availableUpdate;
+        if (info != null) {
+            startUpdateDownload(info);
+        } else {
+            switchTab(2);
+            runUpdateCheck(false, true);
+        }
+    }
+
+    private void onUpdateBannerActionClick() {
+        if (updateBusy.get()) {
+            updateCancel.set(true);
+            toolsUpdateStatus.setText("Отмена загрузки...");
+            updateBannerSub.setText("Отмена загрузки...");
+            return;
+        }
+        onUpdateBannerClick();
+    }
+
     private void onUpdateButtonClick() {
         if (updateBusy.get()) {
             updateCancel.set(true);
             toolsUpdateStatus.setText("Отмена загрузки...");
             return;
         }
+        java.io.File readyApk = downloadedUpdateApk;
+        if (readyApk != null && readyApk.isFile()) {
+            launchInstallOrAskPerm(readyApk);
+            return;
+        }
         if (availableUpdate != null) {
             startUpdateDownload(availableUpdate);
         } else {
-            runUpdateCheck(false);
+            runUpdateCheck(false, true);
         }
     }
 
-    private void showUpdateConfirmDialog(AppUpdater.UpdateInfo info) {
-        StringBuilder msg = new StringBuilder();
-        msg.append("Текущая версия: v").append(AppUpdater.getCurrentVersionName(this));
-        msg.append("\nНовая версия: v").append(info.versionName);
-        if (info.sizeBytes > 0) {
-            msg.append(String.format(Locale.US, " (%.2f МБ)", info.sizeBytes / (1024.0 * 1024.0)));
+    private void launchInstallOrAskPerm(java.io.File apk) {
+        boolean started = AppUpdater.launchInstall(this, apk);
+        if (!started) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !getPackageManager().canRequestPackageInstalls()) {
+                pendingInstallApk = apk;
+                Toast.makeText(this,
+                    "Разрешите установку обновлений для Zapret MODIF — установка продолжится сама",
+                    Toast.LENGTH_LONG).show();
+            } else {
+                Toast.makeText(this, "Не удалось открыть установщик Android", Toast.LENGTH_LONG).show();
+            }
         }
-        if (info.changelog != null && !info.changelog.isEmpty()) {
-            msg.append("\n\nЧто нового:\n").append(info.changelog);
-        }
-        msg.append("\n\nНастройки и ключ Telegram сохранятся.");
-        new android.app.AlertDialog.Builder(this)
-            .setTitle("Доступно обновление v" + info.versionName)
-            .setMessage(msg.toString())
-            .setPositiveButton("Скачать и установить", (d, w) -> {
-                switchTab(2);
-                startUpdateDownload(info);
-            })
-            .setNegativeButton("Позже", null)
-            .show();
     }
 
-    private void runUpdateCheck(boolean silent) {
+    private void setUpdateBannerState(
+        String title, String sub, String btnText,
+        int bg, int stroke, int titleFg, int btnBg, int btnFg,
+        int progressPct
+    ) {
+        updateBannerCard.setBackground(rounded(bg, stroke, dp(16)));
+        updateBannerTitle.setText(title);
+        updateBannerTitle.setTextColor(titleFg);
+        updateBannerSub.setText(sub);
+        updateBannerSub.setTextColor(titleFg == COL_WARN ? 0xFFFDE68A : 0xFFD5E6F5);
+        updateBannerBtn.setText(btnText);
+        updateBannerBtn.setTextColor(btnFg);
+        updateBannerBtn.setBackground(rounded(btnBg, btnBg, dp(11)));
+        if (progressPct >= 0) {
+            updateBannerProgress.setVisibility(View.VISIBLE);
+            updateBannerProgress.setProgress(progressPct);
+        } else {
+            updateBannerProgress.setVisibility(View.GONE);
+        }
+        updateBannerCard.setVisibility(View.VISIBLE);
+    }
+
+    private void runUpdateCheck(boolean silent, boolean autoDownloadIfFound) {
         if (!updateBusy.compareAndSet(false, true)) return;
         runOnUiThread(() -> {
             if (!silent) {
-                toolsUpdateStatus.setText("Проверяю GitHub (" + AppUpdater.DEFAULT_GITHUB_REPO + ")...");
+                toolsUpdateStatus.setText("Проверяю релизы GitHub...");
                 toolsUpdateStatus.setTextColor(COL_CYAN);
                 toolsUpdateActionBtn.setText("Проверка...");
                 toolsUpdateActionBtn.setEnabled(false);
@@ -1966,6 +2022,9 @@ public final class MainActivity extends Activity {
         });
         new Thread(() -> {
             AppUpdater.CheckResult res = AppUpdater.checkForUpdate(MainActivity.this);
+            java.io.File cachedReady = (res.status == AppUpdater.CheckStatus.UPDATE_AVAILABLE && res.info != null)
+                ? AppUpdater.getReadyUpdateApk(MainActivity.this, res.info)
+                : null;
             updateBusy.set(false);
             if (res.status == AppUpdater.CheckStatus.UPDATE_AVAILABLE || res.status == AppUpdater.CheckStatus.UP_TO_DATE) {
                 lastUpdateCheckOkAt = System.currentTimeMillis();
@@ -1975,26 +2034,42 @@ public final class MainActivity extends Activity {
                 toolsUpdateActionBtn.setEnabled(true);
                 if (res.status == AppUpdater.CheckStatus.UPDATE_AVAILABLE && res.info != null) {
                     availableUpdate = res.info;
+                    downloadedUpdateApk = cachedReady;
+                    String sizeSuffix = res.info.sizeBytes > 0 ? (AppUpdater.formatSize(res.info.sizeBytes) + " · ") : "";
                     String note = res.info.changelog != null && !res.info.changelog.isEmpty()
                         ? "\n" + res.info.changelog : "";
-                    toolsUpdateStatus.setText(res.message + note);
+                    toolsUpdateStatus.setText(res.message + (res.info.sizeBytes > 0 ? " · " + AppUpdater.formatSize(res.info.sizeBytes) : "") + note);
                     toolsUpdateStatus.setTextColor(COL_GREEN);
-                    toolsUpdateActionBtn.setText("Скачать и установить v" + res.info.versionName);
-                    toolsUpdateActionBtn.setBackground(new android.graphics.drawable.RippleDrawable(
-                        android.content.res.ColorStateList.valueOf(0x30ffffff), rounded(COL_GREEN, COL_BORDER, dp(14)), null));
-                    toolsUpdateActionBtn.setTextColor(COL_BG);
-                    homeUpdateBanner.setText("⬆ Новая версия v" + res.info.versionName + " · Установить обновление  ›");
-                    homeUpdateBanner.setVisibility(View.VISIBLE);
+                    if (cachedReady != null) {
+                        styleBtn(toolsUpdateActionBtn, "Установить v" + res.info.versionName, COL_GREEN, COL_BG);
+                        setUpdateBannerState(
+                            "Обновление v" + res.info.versionName + " готово",
+                            "Проверено (SHA-256) · Нажмите для установки",
+                            "Установить",
+                            COL_GREEN_BG, COL_GREEN, COL_GREEN, COL_GREEN, COL_BG, -1);
+                        if (autoDownloadIfFound) {
+                            launchInstallOrAskPerm(cachedReady);
+                        }
+                    } else {
+                        styleBtn(toolsUpdateActionBtn, "Обновить до v" + res.info.versionName, COL_GREEN, COL_BG);
+                        setUpdateBannerState(
+                            "Доступно обновление v" + res.info.versionName,
+                            sizeSuffix + "Автообновление с GitHub",
+                            "Обновить",
+                            COL_GREEN_BG, COL_GREEN, COL_GREEN, COL_GREEN, COL_BG, -1);
+                        if (autoDownloadIfFound) {
+                            startUpdateDownload(res.info);
+                        }
+                    }
                 } else {
                     availableUpdate = null;
-                    homeUpdateBanner.setVisibility(View.GONE);
-                    toolsUpdateActionBtn.setText("Проверить обновления");
-                    toolsUpdateActionBtn.setBackground(new android.graphics.drawable.RippleDrawable(
-                        android.content.res.ColorStateList.valueOf(0x30ffffff), rounded(COL_BLUE, COL_BORDER, dp(14)), null));
-                    toolsUpdateActionBtn.setTextColor(Color.WHITE);
+                    downloadedUpdateApk = null;
+                    updateBannerCard.setVisibility(View.GONE);
+                    styleBtn(toolsUpdateActionBtn, "Обновить", COL_BLUE, Color.WHITE);
                     if (!silent || res.status == AppUpdater.CheckStatus.UP_TO_DATE) {
-                        toolsUpdateStatus.setText(res.message);
-                        toolsUpdateStatus.setTextColor(res.status == AppUpdater.CheckStatus.UP_TO_DATE ? COL_GREEN : COL_SUB);
+                        toolsUpdateStatus.setText(res.status == AppUpdater.CheckStatus.UP_TO_DATE
+                            ? "✓ " + res.message : res.message);
+                        toolsUpdateStatus.setTextColor(res.status == AppUpdater.CheckStatus.UP_TO_DATE ? COL_GREEN : COL_RED);
                     }
                 }
             });
@@ -2007,13 +2082,15 @@ public final class MainActivity extends Activity {
         runOnUiThread(() -> {
             toolsUpdateProgress.setVisibility(View.VISIBLE);
             toolsUpdateProgress.setProgress(0);
-            toolsUpdateStatus.setText("Подготовка загрузки v" + info.versionName + "...");
+            toolsUpdateStatus.setText("Загрузка v" + info.versionName + " с GitHub...");
             toolsUpdateStatus.setTextColor(COL_CYAN);
-            toolsUpdateActionBtn.setText("Отменить загрузку");
-            toolsUpdateActionBtn.setBackground(new android.graphics.drawable.RippleDrawable(
-                android.content.res.ColorStateList.valueOf(0x30ffffff), rounded(COL_RED_BG, COL_BORDER, dp(14)), null));
-            toolsUpdateActionBtn.setTextColor(COL_RED);
+            styleBtn(toolsUpdateActionBtn, "Отменить", COL_RED_BG, COL_RED);
             toolsUpdateSourceBtn.setEnabled(false);
+            setUpdateBannerState(
+                "Загрузка v" + info.versionName + "...",
+                "Подключение к GitHub Releases",
+                "Отмена",
+                COL_CARD_HI, COL_CYAN, COL_CYAN, COL_RED_BG, COL_RED, 0);
         });
 
         new Thread(() -> {
@@ -2021,75 +2098,122 @@ public final class MainActivity extends Activity {
                 java.io.File apk = AppUpdater.downloadWithResume(MainActivity.this, info, updateCancel,
                     (pct, done, total, text) -> runOnUiThread(() -> {
                         if (isDestroyed()) return;
+                        boolean waitingNet = text.contains("Сигнал пропал");
                         toolsUpdateProgress.setProgress(pct);
                         toolsUpdateStatus.setText(text);
-                        toolsUpdateStatus.setTextColor(text.contains("Сигнал пропал") ? COL_WARN : COL_CYAN);
+                        toolsUpdateStatus.setTextColor(waitingNet ? COL_WARN : COL_CYAN);
+                        String title = waitingNet
+                            ? "Ожидание сети (" + pct + "%)"
+                            : ("Загрузка v" + info.versionName + " · " + pct + "%");
+                        String sub = done > 0 && !waitingNet
+                            ? (AppUpdater.formatSize(done) + (total > 0 ? " / " + AppUpdater.formatSize(total) : ""))
+                            : text;
+                        setUpdateBannerState(
+                            title, sub, "Отмена",
+                            waitingNet ? COL_WARN_BG : COL_CARD_HI,
+                            waitingNet ? COL_WARN : COL_CYAN,
+                            waitingNet ? COL_WARN : COL_CYAN,
+                            COL_RED_BG, COL_RED, pct);
                     }));
+                downloadedUpdateApk = apk;
                 updateBusy.set(false);
                 runOnUiThread(() -> {
                     if (isDestroyed()) return;
                     toolsUpdateProgress.setVisibility(View.GONE);
                     toolsUpdateSourceBtn.setEnabled(true);
-                    toolsUpdateActionBtn.setText("Установить v" + info.versionName);
-                    toolsUpdateActionBtn.setBackground(new android.graphics.drawable.RippleDrawable(
-                        android.content.res.ColorStateList.valueOf(0x30ffffff), rounded(COL_GREEN, COL_BORDER, dp(14)), null));
-                    toolsUpdateActionBtn.setTextColor(COL_BG);
-                    toolsUpdateStatus.setText("Загрузка и проверка SHA-256 завершены. Открываю установщик...");
+                    styleBtn(toolsUpdateActionBtn, "Установить v" + info.versionName, COL_GREEN, COL_BG);
+                    toolsUpdateStatus.setText("v" + info.versionName + " загружено и проверено (SHA-256). Открываю установщик...");
                     toolsUpdateStatus.setTextColor(COL_GREEN);
-                    boolean started = AppUpdater.launchInstall(MainActivity.this, apk);
-                    if (!started) {
-                        pendingInstallApk = apk;
-                        Toast.makeText(MainActivity.this,
-                            "Разрешите установку обновлений для Zapret MODIF — установка продолжится сама",
-                            Toast.LENGTH_LONG).show();
-                    }
+                    setUpdateBannerState(
+                        "Обновление v" + info.versionName + " готово",
+                        "Проверено (SHA-256) · Открываю установщик",
+                        "Установить",
+                        COL_GREEN_BG, COL_GREEN, COL_GREEN, COL_GREEN, COL_BG, -1);
+                    launchInstallOrAskPerm(apk);
                 });
             } catch (Throwable e) {
                 final boolean canceled = updateCancel.get();
+                updateBusy.set(false);
                 runOnUiThread(() -> {
                     if (isDestroyed()) return;
                     toolsUpdateProgress.setVisibility(View.GONE);
                     toolsUpdateSourceBtn.setEnabled(true);
-                    toolsUpdateActionBtn.setText(availableUpdate != null ? "Повторить загрузку" : "Проверить обновления");
-                    toolsUpdateActionBtn.setBackground(new android.graphics.drawable.RippleDrawable(
-                        android.content.res.ColorStateList.valueOf(0x30ffffff), rounded(COL_BLUE, COL_BORDER, dp(14)), null));
-                    toolsUpdateActionBtn.setTextColor(Color.WHITE);
+                    styleBtn(toolsUpdateActionBtn,
+                        availableUpdate != null ? "Повторить загрузку" : "Обновить",
+                        COL_BLUE, Color.WHITE);
                     toolsUpdateStatus.setText(canceled
-                        ? "Загрузка приостановлена (можно докачать позже)"
+                        ? "Загрузка приостановлена — можно докачать позже"
                         : "Ошибка загрузки: " + e.getMessage());
                     toolsUpdateStatus.setTextColor(canceled ? COL_SUB : COL_RED);
+                    if (availableUpdate != null) {
+                        setUpdateBannerState(
+                            canceled ? "Загрузка v" + info.versionName + " на паузе" : "Ошибка загрузки v" + info.versionName,
+                            canceled ? "Нажмите для продолжения с места обрыва" : "Нажмите, чтобы повторить загрузку",
+                            canceled ? "Докачать" : "Повторить",
+                            canceled ? COL_CARD_HI : COL_RED_BG,
+                            canceled ? COL_CYAN : COL_RED,
+                            canceled ? COL_CYAN : COL_RED,
+                            COL_BLUE, Color.WHITE, -1);
+                    }
                 });
-            } finally {
-                updateBusy.set(false);
             }
         }, "AppUpdateDownload").start();
     }
 
-    private void showUpdateSourceDialog() {
-        android.widget.EditText input = new android.widget.EditText(this);
-        input.setSingleLine(true);
-        input.setHint("http://192.168.x.x:10880 или URL version.json");
-        input.setText(AppPrefs.getUpdateServerUrl(this));
-        int pad = dp(18);
-        FrameLayout wrap = new FrameLayout(this);
-        wrap.setPadding(pad, dp(8), pad, 0);
-        wrap.addView(input);
+    private void showRepositoryDialog() {
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+        body.setPadding(dp(20), dp(12), dp(20), dp(4));
+
+        TextView desc = new TextView(this);
+        desc.setText("Официальный репозиторий GitHub, откуда приложение получает автообновления и где другие пользователи могут скачать актуальный APK:");
+        desc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f);
+        desc.setPadding(0, 0, 0, dp(12));
+        body.addView(desc);
+
+        TextView urlBox = new TextView(this);
+        urlBox.setText(AppUpdater.REPO_URL);
+        urlBox.setTextColor(COL_CYAN);
+        urlBox.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        urlBox.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
+        urlBox.setPadding(dp(12), dp(10), dp(12), dp(10));
+        urlBox.setBackground(rounded(0xFF0E1B30, 0xFF2E4D85, dp(12)));
+        urlBox.setOnClickListener(v -> {
+            copyClip("Zapret MODIF GitHub", AppUpdater.REPO_URL);
+            Toast.makeText(this, "Ссылка на репозиторий скопирована", Toast.LENGTH_SHORT).show();
+        });
+        body.addView(urlBox, matchWrap(0, 0, 0, dp(6)));
+
+        TextView hint = new TextView(this);
+        hint.setText("Нажмите на ссылку выше, чтобы скопировать её.");
+        hint.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+        body.addView(hint);
 
         new android.app.AlertDialog.Builder(this)
-            .setTitle("Источник обновлений APK")
-            .setMessage("По умолчанию обновления проверяются автоматически с GitHub (" + AppUpdater.DEFAULT_GITHUB_REPO + ") с резервом на локальный ПК-мост. При желании можно указать другой URL GitHub или version.json.")
-            .setView(wrap)
-            .setPositiveButton("Сохранить", (d, w) -> {
-                AppPrefs.setUpdateServerUrl(this, input.getText().toString());
-                availableUpdate = null;
-                runUpdateCheck(false);
+            .setTitle("Репозиторий Zapret MODIF")
+            .setView(body)
+            .setPositiveButton("Открыть GitHub", (d, w) -> {
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(AppUpdater.REPO_URL)));
+                } catch (Exception e) {
+                    copyClip("Zapret MODIF GitHub", AppUpdater.REPO_URL);
+                    Toast.makeText(this, "Браузер не найден — ссылка скопирована", Toast.LENGTH_LONG).show();
+                }
             })
-            .setNeutralButton("По умолчанию (GitHub)", (d, w) -> {
-                AppPrefs.setUpdateServerUrl(this, "");
-                availableUpdate = null;
-                runUpdateCheck(false);
+            .setNeutralButton("Поделиться", (d, w) -> {
+                Intent share = new Intent(Intent.ACTION_SEND);
+                share.setType("text/plain");
+                share.putExtra(Intent.EXTRA_SUBJECT, "Zapret MODIF для Android");
+                share.putExtra(Intent.EXTRA_TEXT,
+                    "Zapret MODIF для Android — скачать актуальную версию:\n" + AppUpdater.RELEASES_URL);
+                try {
+                    startActivity(Intent.createChooser(share, "Поделиться ссылкой"));
+                } catch (Exception e) {
+                    copyClip("Zapret MODIF", AppUpdater.RELEASES_URL);
+                    Toast.makeText(this, "Ссылка скопирована", Toast.LENGTH_SHORT).show();
+                }
             })
-            .setNegativeButton("Отмена", null)
+            .setNegativeButton("Закрыть", null)
             .show();
     }
 
@@ -2167,16 +2291,6 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private void openPrivateDnsHelper(String hostname) {
-        if (Build.VERSION.SDK_INT < 28) return;
-        copyClip("Private DNS", hostname);
-        if (!launchPrivateDnsScreen()) {
-            Toast.makeText(this, "Скопировано " + hostname + ". Найдите «Частный DNS-сервер» в настройках", Toast.LENGTH_LONG).show();
-        } else {
-            Toast.makeText(this, "Скопировано " + hostname + " — вставьте в «Частный DNS-сервер»", Toast.LENGTH_LONG).show();
-        }
-    }
-
     private void copyClip(String label, String text) {
         ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
         if (cm != null) cm.setPrimaryClip(ClipData.newPlainText(label, text));
@@ -2234,14 +2348,19 @@ public final class MainActivity extends Activity {
         return c;
     }
 
+    private void styleBtn(Button b, String text, int bg, int fg) {
+        b.setText(text);
+        b.setTextColor(fg);
+        b.setBackground(new android.graphics.drawable.RippleDrawable(
+            android.content.res.ColorStateList.valueOf(0x30ffffff), rounded(bg, COL_BORDER, dp(14)), null));
+    }
+
     private Button makeBtn(String text, int bg, int fg) {
         Button b = new Button(this);
-        b.setText(text);
         b.setAllCaps(false);
-        b.setTextColor(fg);
         b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
         b.setTypeface(Typeface.DEFAULT_BOLD);
-        b.setBackground(new android.graphics.drawable.RippleDrawable(android.content.res.ColorStateList.valueOf(0x30ffffff), rounded(bg, COL_BORDER, dp(14)), null));
+        styleBtn(b, text, bg, fg);
         b.setPadding(dp(12), dp(11), dp(12), dp(11));
         return b;
     }

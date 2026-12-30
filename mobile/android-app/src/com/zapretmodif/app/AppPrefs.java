@@ -24,11 +24,9 @@ public final class AppPrefs {
     private static final String KEY_AUTO_BOOT = "auto_boot_tg";
     private static final String KEY_AUTO_RECONNECT = "auto_reconnect_signal";
     private static final String KEY_AUTO_UPDATE = "auto_check_updates";
-    private static final String KEY_UPDATE_URL = "update_server_url";
-    private static final String KEY_LAST_PC_HOST = "last_pc_bridge_host";
     private static final String KEY_VPN_STARTED_AT = "vpn_started_at";
     private static final String KEY_SCHEMA_VER = "config_schema_ver";
-    private static final int CURRENT_SCHEMA_VER = 39;
+    private static final int CURRENT_SCHEMA_VER = 41;
 
     public static final int DOH_AUTO = 0;
     public static final int DOH_GOOGLE = 1;
@@ -260,17 +258,35 @@ public final class AppPrefs {
             writeRuntimeKey(ctx, "strategy_idx", "0");
             writeRuntimeKey(ctx, "auto_check", "0");
         }
-        if (saved < CURRENT_SCHEMA_VER) {
-            // v1.1.7 overhauled the 10-strategy catalog and introduced separate Wi-Fi / 4G profiles:
+        if (saved < 40) {
+            // v1.1.7+ 10-strategy catalog and separate Wi-Fi / 4G profiles:
             // default Wi-Fi -> #1 Zapret Ultimate, 4G/5G -> #2 Mobile Pro (DISOOB + OOB), IPv6 leak shield ON.
             p.edit()
                 .putInt(KEY_STRATEGY_IDX, 0)
-                .putInt(KEY_SCHEMA_VER, CURRENT_SCHEMA_VER)
                 .apply();
             writeRuntimeKey(ctx, "strategy_idx", "0");
             writeRuntimeKey(ctx, "strategy_idx_wifi", "0");
             writeRuntimeKey(ctx, "strategy_idx_cell", "1");
             writeRuntimeKey(ctx, "block_ipv6", "1");
+            try {
+                File[] files = ctx.getFilesDir().listFiles();
+                if (files != null) {
+                    for (File f : files) {
+                        if (f.getName().startsWith("byedpi_") && f.getName().endsWith(".cache")) {
+                            // noinspection ResultOfMethodCallIgnored
+                            f.delete();
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {}
+        }
+        if (saved < CURRENT_SCHEMA_VER) {
+            // Remove obsolete custom LAN update server preferences while preserving user strategies & TG key
+            p.edit()
+                .remove("update_server_url")
+                .remove("last_pc_bridge_host")
+                .putInt(KEY_SCHEMA_VER, CURRENT_SCHEMA_VER)
+                .apply();
         }
     }
 
@@ -399,22 +415,6 @@ public final class AppPrefs {
 
     public static void setAutoCheckUpdates(Context ctx, boolean v) {
         prefs(ctx).edit().putBoolean(KEY_AUTO_UPDATE, v).apply();
-    }
-
-    public static String getUpdateServerUrl(Context ctx) {
-        return prefs(ctx).getString(KEY_UPDATE_URL, "");
-    }
-
-    public static void setUpdateServerUrl(Context ctx, String url) {
-        prefs(ctx).edit().putString(KEY_UPDATE_URL, url == null ? "" : url.trim()).apply();
-    }
-
-    public static String getLastPcBridgeHost(Context ctx) {
-        return prefs(ctx).getString(KEY_LAST_PC_HOST, "");
-    }
-
-    public static void setLastPcBridgeHost(Context ctx, String host) {
-        prefs(ctx).edit().putString(KEY_LAST_PC_HOST, host == null ? "" : host.trim()).apply();
     }
 
     public static boolean isAutoBootTg(Context ctx) {

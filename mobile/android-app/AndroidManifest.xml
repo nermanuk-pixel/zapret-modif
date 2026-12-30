@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.zapretmodif.app"
-    android:versionCode="293"
-    android:versionName="1.1.7">
+    android:versionCode="295"
+    android:versionName="1.1.9">
 
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
 
@@ -68,7 +68,7 @@
         android:icon="@drawable/ic_launcher"
         android:label="Zapret MODIF"
         android:theme="@style/Theme.ZapretModif"
-        android:usesCleartextTraffic="true">
+        android:usesCleartextTraffic="false">
 
         <activity
             android:name=".MainActivity"
