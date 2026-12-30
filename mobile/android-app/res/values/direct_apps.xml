@@ -1,45 +1,99 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string-array name="direct_apps" translatable="false">
+        <item>com.aeroflot.android</item>
         <item>com.avito.android</item>
+        <item>com.citilink.android</item>
+        <item>com.detmir.android</item>
+        <item>com.eldorado.mobile</item>
         <item>com.idamob.tinkoff.android</item>
+        <item>com.lamoda.lite</item>
+        <item>com.mvideo.android</item>
+        <item>com.s7.android</item>
+        <item>com.tinkoff.investing</item>
+        <item>com.vk.calls</item>
+        <item>com.vk.clips</item>
         <item>com.vk.im</item>
+        <item>com.vk.music</item>
+        <item>com.vk.vkvideo</item>
         <item>com.vkontakte.android</item>
         <item>com.wildberries.ru</item>
+        <item>com.yandex.bank</item>
         <item>com.yandex.browser</item>
         <item>com.yandex.iot</item>
+        <item>com.yandex.launcher</item>
+        <item>com.yandex.mobile.drive</item>
+        <item>com.yandex.telemost</item>
+        <item>logo.com.mbanking</item>
         <item>ru.alfabank.mobile.android</item>
+        <item>ru.auto.ara</item>
         <item>ru.beeline.services</item>
         <item>ru.beru.android</item>
+        <item>ru.boxberry.mobile</item>
         <item>ru.cdek.app</item>
+        <item>ru.cian.main</item>
+        <item>ru.dns.shop.android</item>
         <item>ru.dublgis.dgismobile</item>
+        <item>ru.farpost.dromfilter</item>
         <item>ru.foodfox.client</item>
         <item>ru.gazprombank.android.mobilebank.app</item>
+        <item>ru.goldapple.customers</item>
         <item>ru.gosuslugi.auto</item>
+        <item>ru.gosuslugi.dom</item>
+        <item>ru.gosuslugi.kultura</item>
+        <item>ru.hh.android</item>
+        <item>ru.instamart</item>
+        <item>ru.ivi.client</item>
         <item>ru.kinopoisk</item>
+        <item>ru.lenta.android</item>
+        <item>ru.letobank.Prometheus</item>
         <item>ru.mail.mailapp</item>
         <item>ru.megafon.mlk</item>
+        <item>ru.more.play</item>
+        <item>ru.mos.app</item>
+        <item>ru.mos.emias</item>
+        <item>ru.mts.bank</item>
+        <item>ru.mts.mtstv</item>
         <item>ru.mts.mymts</item>
+        <item>ru.nalog.lkfl</item>
         <item>ru.nspk.mirpay</item>
         <item>ru.nspk.sbpay</item>
         <item>ru.ok.android</item>
+        <item>ru.okko.tv</item>
         <item>ru.oneme.app</item>
         <item>ru.ozon.app.android</item>
+        <item>ru.ozon.fintech.finance</item>
         <item>ru.ozon.hire</item>
+        <item>ru.perekrestok.app</item>
         <item>ru.pochta.app</item>
+        <item>ru.pyaterochka.app.browser</item>
         <item>ru.raiffeisennews</item>
         <item>ru.rostel</item>
+        <item>ru.rshb.dbo</item>
+        <item>ru.rt.video.app.mobile</item>
         <item>ru.rutube.app</item>
         <item>ru.rzd.pass</item>
+        <item>ru.samokat.app</item>
         <item>ru.sberbankmobile</item>
         <item>ru.sovcomcard.halva.v1</item>
+        <item>ru.start.androidmobile</item>
+        <item>ru.tander.magnit</item>
         <item>ru.tele2.mytele2</item>
+        <item>ru.tinkoff.mvno</item>
+        <item>ru.tnt_premier.tv</item>
+        <item>ru.tutu.tutu_emp</item>
         <item>ru.vk.store</item>
+        <item>ru.vkusvill</item>
         <item>ru.vtb24.mobilebanking.android</item>
         <item>ru.wildberries.wbpayclient</item>
+        <item>ru.yandex.disk</item>
+        <item>ru.yandex.mail</item>
         <item>ru.yandex.music</item>
         <item>ru.yandex.searchplugin</item>
         <item>ru.yandex.taxi</item>
         <item>ru.yandex.yandexmaps</item>
+        <item>ru.yandex.yandexnavi</item>
+        <item>ru.yoo.money</item>
+        <item>ru.yota.android</item>
     </string-array>
 </resources>

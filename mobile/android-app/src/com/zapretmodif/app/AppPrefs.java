@@ -26,7 +26,7 @@ public final class AppPrefs {
     private static final String KEY_AUTO_UPDATE = "auto_check_updates";
     private static final String KEY_VPN_STARTED_AT = "vpn_started_at";
     private static final String KEY_SCHEMA_VER = "config_schema_ver";
-    private static final int CURRENT_SCHEMA_VER = 41;
+    private static final int CURRENT_SCHEMA_VER = 42;
 
     public static final int DOH_AUTO = 0;
     public static final int DOH_GOOGLE = 1;
@@ -240,7 +240,8 @@ public final class AppPrefs {
     }
 
     public static boolean isAllRuTldDirect(Context ctx) {
-        return "1".equals(readRuntimeProps(ctx).getProperty("all_ru_tld", "0"));
+        String raw = readRuntimeProps(ctx).getProperty("all_ru_tld", null);
+        return raw == null || "1".equals(raw);
     }
 
     public static void setAllRuTldDirect(Context ctx, boolean enabled) {
@@ -280,11 +281,34 @@ public final class AppPrefs {
                 }
             } catch (Throwable ignored) {}
         }
-        if (saved < CURRENT_SCHEMA_VER) {
+        if (saved < 41) {
             // Remove obsolete custom LAN update server preferences while preserving user strategies & TG key
             p.edit()
                 .remove("update_server_url")
                 .remove("last_pc_bridge_host")
+                .apply();
+        }
+        if (saved < CURRENT_SCHEMA_VER) {
+            // v1.2.0: ensure Russian apps and .ru/.рф/.su domains always route directly by default,
+            // and reset cached DPI groups for the upgraded 12-strategy multi-ISP catalog.
+            setDirectApps(ctx, true);
+            writeRuntimeKey(ctx, "all_ru_tld", "1");
+            int wifiIdx = getStrategyIndexForTransport(ctx, false);
+            int cellIdx = getStrategyIndexForTransport(ctx, true);
+            if (wifiIdx == 9) writeRuntimeKey(ctx, "strategy_idx_wifi", String.valueOf(StrategyCatalog.CUSTOM_STRATEGY_IDX));
+            if (cellIdx == 9) writeRuntimeKey(ctx, "strategy_idx_cell", String.valueOf(StrategyCatalog.CUSTOM_STRATEGY_IDX));
+            try {
+                File[] files = ctx.getFilesDir().listFiles();
+                if (files != null) {
+                    for (File f : files) {
+                        if (f.getName().startsWith("byedpi_") && f.getName().endsWith(".cache")) {
+                            // noinspection ResultOfMethodCallIgnored
+                            f.delete();
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {}
+            p.edit()
                 .putInt(KEY_SCHEMA_VER, CURRENT_SCHEMA_VER)
                 .apply();
         }

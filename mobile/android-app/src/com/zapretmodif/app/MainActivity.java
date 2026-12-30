@@ -686,8 +686,8 @@ public final class MainActivity extends Activity {
         String[][] rows = new String[][] {
             { "YouTube Web", "YouTube", "Google Video", "YT Видео", "Discord API", "Discord" },
             { "Discord CDN", "DC Файлы", "Discord WS", "DC Шлюз", "Telegram WS", "Telegram" },
-            { "Roblox", "Roblox", "Instagram", "Instagram", "X", "X" },
-            { "Яндекс (RU)", "Яндекс", "VK", "VK", "MAX", "MAX" }
+            { "Roblox", "Roblox", "X", "X", "SoundCloud", "SoundCloud" },
+            { "Twitch", "Twitch", "Cloudflare 20КБ", "Cloudflare", "GitHub", "GitHub" }
         };
         for (int r = 0; r < rows.length; r++) {
             LinearLayout row = new LinearLayout(this);
@@ -770,7 +770,7 @@ public final class MainActivity extends Activity {
         box.addView(head);
 
         TextView sub = new TextView(this);
-        sub.setText("Прямое подключение российских приложений можно включить в настройках. Выбор стратегии на них не влияет, пока действует прямой режим.");
+        sub.setText("Российские приложения и домены .ru/.рф всегда идут напрямую — стратегии применяются только к зарубежным сервисам.");
         sub.setTextColor(COL_SUB);
         sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12);
         sub.setPadding(0, dp(4), 0, dp(12));
@@ -923,7 +923,7 @@ public final class MainActivity extends Activity {
         LinearLayout routeCard = makeCard();
         box.addView(routeCard, matchWrap(0, 0, 0, dp(12)));
         addSwitchRow(routeCard, "Российские приложения напрямую",
-            "Без VPN через Wi-Fi или мобильную сеть. Изменения вступят в силу при следующем подключении.",
+            "Банки, Госуслуги, Яндекс, VK, MAX и маркетплейсы всегда идут напрямую без VPN.",
             AppPrefs.directApps(this), enabled -> {
                 boolean saved = AppPrefs.setDirectApps(this, enabled);
                 Toast.makeText(this, !saved ? "Настройка не сохранена" : vpnActive
@@ -1000,6 +1000,10 @@ public final class MainActivity extends Activity {
         toolsDohModeBtn = makeBtn(formatDohModeLabel(), COL_BTN_DARK, COL_CYAN);
         toolsDohModeBtn.setOnClickListener(v -> showDohProviderDialog());
         autoCard.addView(toolsDohModeBtn, matchWrap(0, dp(6), 0, dp(6)));
+
+        Button clearCacheBtn = makeBtn("Сбросить кэш DPI (при смене оператора)", COL_BTN_DARK, COL_SUB);
+        clearCacheBtn.setOnClickListener(v -> clearDpiCaches());
+        autoCard.addView(clearCacheBtn, matchWrap(0, 0, 0, dp(6)));
         addDivider(autoCard);
 
         addSwitchRow(autoCard, "Менять стратегию при сбоях",
@@ -1106,7 +1110,7 @@ public final class MainActivity extends Activity {
         box.addView(diagCard, matchWrap(0, 0, 0, dp(12)));
 
         TextView diagT = new TextView(this);
-        diagT.setText("Полная диагностика · 15 тестов");
+        diagT.setText("Полная диагностика · 13 тестов");
         diagT.setTextColor(COL_TEXT);
         diagT.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15);
         diagT.setTypeface(Typeface.DEFAULT_BOLD);
@@ -1384,13 +1388,15 @@ public final class MainActivity extends Activity {
             Throwable fatalErr = null;
             try {
                 boolean hasCustom = !AppPrefs.getCustomStrategyArgs(MainActivity.this).isEmpty();
-                int count = hasCustom ? StrategyCatalog.STRATEGIES.length : StrategyCatalog.CUSTOM_STRATEGY_IDX;
-                for (int i = 0; i < count; i++) {
+                int[] order = StrategyCatalog.getAutoPickOrder(cellular, hasCustom);
+                int count = order.length;
+                for (int stepIdx = 0; stepIdx < count; stepIdx++) {
                     if (autoPickCancel.get()) break;
-                    final int step = i;
+                    final int step = stepIdx;
+                    final int i = order[stepIdx];
                     final StrategyCatalog.Strategy st = StrategyCatalog.STRATEGIES[i];
                     runOnUiThread(() -> {
-                        String msg = "Тест " + (step + 1) + "/" + count + " (" + (cellular ? "4G" : "Wi-Fi") + "): " + st.title;
+                        String msg = "Тест " + (step + 1) + "/" + count + " (" + getNetworkTag(cellular) + "): " + st.title;
                         homeAutoPickStatus.setText(msg);
                         homeAutoPickProgress.setMax(count);
                         homeAutoPickProgress.setProgress(step);
@@ -1421,8 +1427,8 @@ public final class MainActivity extends Activity {
                         bestIdx = i;
                     }
 
-                    // Early-exit only on a fast 5/5 (including Discord CDN PNG body); otherwise compare speed
-                    if (qs.score == qs.total && qs.avgMs < 1100L) {
+                    // Early-exit only on a fast 5/5 (YT + YT Video + Discord + CDN PNG + Cloudflare 20KB)
+                    if (qs.score == qs.total && qs.avgMs < 1300L) {
                         alreadyRunningWinner = true;
                         break;
                     }
@@ -1543,7 +1549,7 @@ public final class MainActivity extends Activity {
                 sb.append(it.ok ? "[OK] " : "[X]  ").append(it.name).append(": ").append(it.detail).append("\n");
             }
             sb.append("\nИтого: ").append(rep.passedCount).append(" / ").append(rep.items.size());
-            sb.append("\n\nDiscord проверяется без входа, отправки сообщений и файлов. Российские сайты проверяются по публичным страницам. Коды 3xx означают перенаправление.");
+            sb.append("\n\nПроверяются только зарубежные сервисы (включая тест 20 КБ Cloudflare против 16 КБ блока). Российские приложения и домены .ru/.рф идут напрямую.");
             final String fullLog = sb.toString();
 
             runOnUiThread(() -> {
@@ -1565,16 +1571,14 @@ public final class MainActivity extends Activity {
                     }
                     MetricTile tile = metricTiles.get(it.name);
                     if (tile != null) {
-                        boolean isIpBlock = !it.ok && "Instagram".equals(it.name);
                         tile.title.setText((String)tile.title.getTag());
-                        tile.title.setTextColor(it.ok ? COL_TEXT : (isIpBlock ? 0xFFF3B8C4 : COL_RED));
+                        tile.title.setTextColor(it.ok ? COL_TEXT : COL_RED);
                         tile.value.setText(it.ok ? ("✓ " + it.latencyMs + " мс") :
-                            isIpBlock ? "IP-блок" :
                             it.detail.startsWith("HTTP ") ? it.detail.substring(0, Math.min(8, it.detail.length())) :
                             it.detail.contains("Timeout") ? "тайм-аут" : "ошибка");
-                        tile.value.setTextColor(it.ok ? COL_GREEN : (isIpBlock ? 0xFFF5A3B5 : COL_RED));
-                        tile.box.setBackground(rounded(it.ok ? 0xFF101928 : (isIpBlock ? 0xFF251A28 : 0xFF321D2A),
-                            it.ok ? 0xFF1C2A40 : (isIpBlock ? 0xFF5A334A : 0xFF79364A), dp(11)));
+                        tile.value.setTextColor(it.ok ? COL_GREEN : COL_RED);
+                        tile.box.setBackground(rounded(it.ok ? 0xFF101928 : 0xFF321D2A,
+                            it.ok ? 0xFF1C2A40 : 0xFF79364A, dp(11)));
                     }
                 }
                 if (showToast) {
@@ -1614,7 +1618,7 @@ public final class MainActivity extends Activity {
     private void updateHeroUi(String customMsg) {
         boolean cellular = isCurrentNetworkCellular();
         StrategyCatalog.Strategy st = StrategyCatalog.getByIndex(AppPrefs.getStrategyIndexForTransport(this, cellular));
-        homeStrategyChip.setText((cellular ? "[4G] " : "[Wi-Fi] ") + st.title);
+        homeStrategyChip.setText("[" + getNetworkTag(cellular) + "] " + st.title);
 
         boolean netWarn = vpnActive && (ZapretVpnService.NET_LOST.equals(vpnNetStatus)
             || ZapretVpnService.NET_RECOVERING.equals(vpnNetStatus));
@@ -1702,12 +1706,47 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private String getNetworkTag(boolean cellular) {
+        if (!cellular) return "Wi-Fi";
+        try {
+            android.telephony.TelephonyManager tm =
+                (android.telephony.TelephonyManager) getSystemService(TELEPHONY_SERVICE);
+            if (tm != null) {
+                String op = tm.getNetworkOperatorName();
+                if (op != null) {
+                    op = op.trim();
+                    if (!op.isEmpty() && op.length() <= 14) return "4G · " + op;
+                }
+            }
+        } catch (Throwable ignored) {}
+        return "4G";
+    }
+
+    private void clearDpiCaches() {
+        int removed = 0;
+        try {
+            java.io.File[] files = getFilesDir().listFiles();
+            if (files != null) {
+                for (java.io.File f : files) {
+                    if (f.getName().startsWith("byedpi_") && f.getName().endsWith(".cache")) {
+                        if (f.delete()) removed++;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        Toast.makeText(this,
+            removed > 0
+                ? ("Кэш DPI очищен (" + removed + ") — переподключите VPN при необходимости")
+                : "Кэш DPI уже пуст",
+            Toast.LENGTH_SHORT).show();
+    }
+
     private String formatDohModeLabel() {
         int m = AppPrefs.getDohMode(this);
         String name = m == AppPrefs.DOH_GOOGLE ? "Google (8.8.8.8)"
             : m == AppPrefs.DOH_CLOUDFLARE ? "Cloudflare (1.1.1.1)"
             : m == AppPrefs.DOH_ADGUARD ? "AdGuard (94.140.14.14)"
-            : "Авто (Google + CF + AdGuard)";
+            : "Авто (6 серверов DoH)";
         return "Встроенный DoH: " + name;
     }
 
@@ -1718,10 +1757,10 @@ public final class MainActivity extends Activity {
 
     private void showDohProviderDialog() {
         final String[] labels = new String[] {
-            "Авто (Google + Cloudflare + AdGuard)",
+            "Авто (Google + Cloudflare + AdGuard, 6 серверов)",
             "Google DoH (8.8.8.8 / 8.8.4.4)",
-            "Cloudflare DoH (1.1.1.1)",
-            "AdGuard DoH (94.140.14.14)"
+            "Cloudflare DoH (1.1.1.1 / 1.0.0.1)",
+            "AdGuard DoH (94.140.14.14 / 94.140.15.15)"
         };
         int cur = AppPrefs.getDohMode(this);
         new android.app.AlertDialog.Builder(this)
