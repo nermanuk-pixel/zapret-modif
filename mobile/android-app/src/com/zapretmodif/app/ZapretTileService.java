@@ -1,6 +1,9 @@
 package com.zapretmodif.app;
 
 import android.content.Intent;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.VpnService;
 import android.os.Build;
 import android.service.quicksettings.Tile;
@@ -27,6 +30,9 @@ public final class ZapretTileService extends TileService {
             AppPrefs.setVpnUserWanted(this, false);
             Intent stop = new Intent(this, ZapretVpnService.class).setAction(ZapretVpnService.ACTION_STOP);
             startService(stop);
+            if (AppPrefs.isAutoTgWithMain(this) && TgWsProxyService.isRunningNow()) {
+                startService(new Intent(this, TgWsProxyService.class).setAction(TgWsProxyService.ACTION_STOP));
+            }
             AppPrefs.setVpnRunning(this, false);
             updateTileState(false);
         } else {
@@ -49,7 +55,35 @@ public final class ZapretTileService extends TileService {
             } else {
                 startService(start);
             }
+            if (AppPrefs.isAutoTgWithMain(this) && !TgWsProxyService.isRunningNow()) {
+                Intent tgStart = new Intent(this, TgWsProxyService.class).setAction(TgWsProxyService.ACTION_START);
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    startForegroundService(tgStart);
+                } else {
+                    startService(tgStart);
+                }
+            }
             updateTileState(true);
+        }
+    }
+
+    private boolean isCellularActive() {
+        try {
+            ConnectivityManager cm = (ConnectivityManager) getSystemService(CONNECTIVITY_SERVICE);
+            if (cm == null) return false;
+            boolean hasWifi = false, hasCell = false;
+            for (Network n : cm.getAllNetworks()) {
+                NetworkCapabilities nc = cm.getNetworkCapabilities(n);
+                if (nc == null) continue;
+                if (!nc.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)) continue;
+                if (!nc.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)) continue;
+                if (nc.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                    || nc.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) hasWifi = true;
+                else if (nc.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)) hasCell = true;
+            }
+            return hasCell && !hasWifi;
+        } catch (Throwable ignored) {
+            return false;
         }
     }
 
@@ -59,7 +93,14 @@ public final class ZapretTileService extends TileService {
         tile.setState(running ? Tile.STATE_ACTIVE : Tile.STATE_INACTIVE);
         tile.setLabel("Zapret MODIF");
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            tile.setSubtitle(running ? "Активен" : "Выкл");
+            if (running) {
+                boolean cell = isCellularActive();
+                int idx = AppPrefs.getStrategyIndexForTransport(this, cell);
+                String tag = StrategyCatalog.getByIndex(idx).tag;
+                tile.setSubtitle((cell ? "4G · " : "Wi-Fi · ") + tag);
+            } else {
+                tile.setSubtitle("Выкл");
+            }
         }
         tile.updateTile();
     }

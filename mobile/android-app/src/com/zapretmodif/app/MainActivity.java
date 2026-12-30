@@ -997,6 +997,14 @@ public final class MainActivity extends Activity {
             });
         addDivider(autoCard);
 
+        addSwitchRow(autoCard, "Блокировать QUIC (UDP 443)",
+            "Ускоряет YouTube, Discord и браузеры через TCP-обход без зависаний HTTP/3 на ТСПУ",
+            AppPrefs.isBlockQuic(this), v -> {
+                AppPrefs.setBlockQuic(this, v);
+                if (vpnActive) Toast.makeText(this, "Переподключите VPN для применения", Toast.LENGTH_SHORT).show();
+            });
+        addDivider(autoCard);
+
         toolsDohModeBtn = makeBtn(formatDohModeLabel(), COL_BTN_DARK, COL_CYAN);
         toolsDohModeBtn.setOnClickListener(v -> showDohProviderDialog());
         autoCard.addView(toolsDohModeBtn, matchWrap(0, dp(6), 0, dp(6)));
@@ -1116,9 +1124,18 @@ public final class MainActivity extends Activity {
         diagT.setTypeface(Typeface.DEFAULT_BOLD);
         diagCard.addView(diagT);
 
-        toolsDiagBtn = makeBtn("Запустить полную проверку", COL_BTN_DARK, COL_CYAN);
+        LinearLayout diagRow = new LinearLayout(this);
+        diagRow.setOrientation(LinearLayout.HORIZONTAL);
+        diagCard.addView(diagRow, matchWrap(0, dp(10), 0, dp(10)));
+
+        toolsDiagBtn = makeBtn("Запустить проверку", COL_BTN_DARK, COL_CYAN);
         toolsDiagBtn.setOnClickListener(v -> runLiveDiagnostics(true));
-        diagCard.addView(toolsDiagBtn, matchWrap(0, dp(10), 0, dp(10)));
+        diagRow.addView(toolsDiagBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.3f));
+        diagRow.addView(new View(this), new LinearLayout.LayoutParams(dp(8), 1));
+
+        Button diagCopyBtn = makeBtn("Отчёт", COL_BTN_DARK, COL_SUB);
+        diagCopyBtn.setOnClickListener(v -> copyDiagnosticsReport());
+        diagRow.addView(diagCopyBtn, new LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 0.75f));
 
         toolsDiagLog = new TextView(this);
         toolsDiagLog.setText("Запустите проверку, чтобы увидеть ответы сервисов и время соединения.");
@@ -1510,7 +1527,7 @@ public final class MainActivity extends Activity {
         dnsResult = null;
         resultCount.setText("");
         toolsDiagBtn.setEnabled(true);
-        toolsDiagBtn.setText("Запустить полную проверку");
+        toolsDiagBtn.setText("Запустить проверку");
         toolsDiagLog.setText("Подключение изменилось. Запустите проверку.");
         for (MetricTile tile : metricTiles.values()) {
             tile.title.setText((String)tile.title.getTag());
@@ -1557,7 +1574,13 @@ public final class MainActivity extends Activity {
                 checkingGeneration = -1;
                 resultCount.setText(rep.passedCount + " / " + rep.items.size());
                 pendingDnsHelp = DnsAdvice.offer(Build.VERSION.SDK_INT, rep.youtubeDnsPoisoned, rep.passedCount > 0, dnsOffered);
-                maybeShowDnsHelp();
+                if (returningFromDns) {
+            returningFromDns = false;
+            if (vpnActive && !autoPickRunning.get()) {
+                uiHandler.postDelayed(() -> runLiveDiagnostics(false), 500L);
+            }
+        }
+        maybeShowDnsHelp();
                 toolsDiagBtn.setEnabled(true);
                 toolsDiagBtn.setText("Запустить полную проверку");
                 toolsDiagLog.setText(fullLog);
@@ -1831,45 +1854,113 @@ public final class MainActivity extends Activity {
             .show();
     }
 
+    private void copyDiagnosticsReport() {
+        boolean cellular = isCurrentNetworkCellular();
+        StrategyCatalog.Strategy st = StrategyCatalog.getByIndex(AppPrefs.getStrategyIndexForTransport(this, cellular));
+        StringBuilder sb = new StringBuilder();
+        sb.append("Zapret MODIF v").append(AppUpdater.getCurrentVersionName(this))
+            .append(" (Android ").append(Build.VERSION.RELEASE)
+            .append(", ").append(Build.MANUFACTURER).append(" ").append(Build.MODEL).append(")\n");
+        sb.append("Сеть: ").append(getNetworkTag(cellular))
+            .append(" · Стратегия: ").append(st.title).append("\n");
+        sb.append(formatDohModeLabel())
+            .append(" · IPv6 блок: ").append(AppPrefs.isBlockIpv6Leak(this) ? "ВКЛ" : "ВЫКЛ")
+            .append(" · QUIC блок: ").append(AppPrefs.isBlockQuic(this) ? "ВКЛ" : "ВЫКЛ")
+            .append("\n\n")
+            .append(toolsDiagLog != null ? toolsDiagLog.getText() : "");
+        copyClip("Zapret MODIF Report", sb.toString());
+        Toast.makeText(this, "Отчёт диагностики скопирован", Toast.LENGTH_SHORT).show();
+    }
+
     private void showCustomAppsPickerDialog() {
         Toast.makeText(this, "Загрузка списка приложений...", Toast.LENGTH_SHORT).show();
         new Thread(() -> {
             PackageManager pm = getPackageManager();
+            java.util.Set<String> builtInRu = new java.util.HashSet<>(
+                java.util.Arrays.asList(getResources().getStringArray(R.array.direct_apps)));
             Intent q = new Intent(Intent.ACTION_MAIN, null).addCategory(Intent.CATEGORY_LAUNCHER);
             java.util.List<android.content.pm.ResolveInfo> riList = pm.queryIntentActivities(q, 0);
             java.util.Map<String, String> pkgToLabel = new java.util.HashMap<>();
             String selfPkg = getPackageName();
             for (android.content.pm.ResolveInfo ri : riList) {
                 String pkg = ri.activityInfo != null ? ri.activityInfo.packageName : null;
-                if (pkg == null || selfPkg.equals(pkg) || pkgToLabel.containsKey(pkg)) continue;
+                if (pkg == null || selfPkg.equals(pkg) || builtInRu.contains(pkg) || pkgToLabel.containsKey(pkg)) continue;
                 CharSequence lbl = ri.loadLabel(pm);
                 pkgToLabel.put(pkg, lbl != null ? lbl.toString() : pkg);
             }
             java.util.List<java.util.Map.Entry<String, String>> entries = new java.util.ArrayList<>(pkgToLabel.entrySet());
             entries.sort((a, b) -> a.getValue().compareToIgnoreCase(b.getValue()));
 
-            final String[] pkgs = new String[entries.size()];
-            final String[] names = new String[entries.size()];
-            final boolean[] checked = new boolean[entries.size()];
-            java.util.Set<String> saved = AppPrefs.getCustomDirectApps(MainActivity.this);
-            for (int i = 0; i < entries.size(); i++) {
-                pkgs[i] = entries.get(i).getKey();
-                names[i] = entries.get(i).getValue();
-                checked[i] = saved.contains(pkgs[i]);
-            }
+            final java.util.Set<String> selected = new java.util.LinkedHashSet<>(AppPrefs.getCustomDirectApps(MainActivity.this));
             runOnUiThread(() -> {
                 if (isDestroyed()) return;
-                if (pkgs.length == 0) {
-                    Toast.makeText(MainActivity.this, "Приложения не найдены", Toast.LENGTH_SHORT).show();
+                if (entries.isEmpty()) {
+                    Toast.makeText(MainActivity.this, "Дополнительные приложения не найдены", Toast.LENGTH_SHORT).show();
                     return;
                 }
+                LinearLayout wrap = new LinearLayout(MainActivity.this);
+                wrap.setOrientation(LinearLayout.VERTICAL);
+                wrap.setPadding(dp(16), dp(8), dp(16), 0);
+
+                TextView note = new TextView(MainActivity.this);
+                note.setText("Российские приложения уже идут напрямую автоматически. Здесь можно добавить любые другие:");
+                note.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
+                note.setPadding(0, 0, 0, dp(8));
+                wrap.addView(note);
+
+                android.widget.EditText search = new android.widget.EditText(MainActivity.this);
+                search.setHint("Поиск приложения...");
+                search.setSingleLine(true);
+                wrap.addView(search, matchWrap(0, 0, 0, dp(8)));
+
+                final java.util.List<java.util.Map.Entry<String, String>> visible = new java.util.ArrayList<>(entries);
+                final java.util.List<String> visibleNames = new java.util.ArrayList<>(entries.size());
+                for (java.util.Map.Entry<String, String> e : visible) visibleNames.add(e.getValue());
+
+                android.widget.ListView listView = new android.widget.ListView(MainActivity.this);
+                listView.setChoiceMode(android.widget.ListView.CHOICE_MODE_MULTIPLE);
+                final android.widget.ArrayAdapter<String> adapter = new android.widget.ArrayAdapter<>(
+                    MainActivity.this, android.R.layout.simple_list_item_multiple_choice, visibleNames);
+                listView.setAdapter(adapter);
+                Runnable syncChecks = () -> {
+                    for (int i = 0; i < visible.size(); i++) {
+                        listView.setItemChecked(i, selected.contains(visible.get(i).getKey()));
+                    }
+                };
+                syncChecks.run();
+                listView.setOnItemClickListener((parent, view, pos, id) -> {
+                    if (pos < 0 || pos >= visible.size()) return;
+                    String pkg = visible.get(pos).getKey();
+                    if (listView.isItemChecked(pos)) selected.add(pkg);
+                    else selected.remove(pkg);
+                });
+                search.addTextChangedListener(new android.text.TextWatcher() {
+                    @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+                    @Override public void onTextChanged(CharSequence s, int start, int before, int count) {
+                        String query = s == null ? "" : s.toString().trim().toLowerCase(Locale.getDefault());
+                        visible.clear();
+                        visibleNames.clear();
+                        for (java.util.Map.Entry<String, String> e : entries) {
+                            if (query.isEmpty()
+                                || e.getValue().toLowerCase(Locale.getDefault()).contains(query)
+                                || e.getKey().toLowerCase(Locale.US).contains(query)) {
+                                visible.add(e);
+                                visibleNames.add(e.getValue());
+                            }
+                        }
+                        adapter.notifyDataSetChanged();
+                        syncChecks.run();
+                    }
+                    @Override public void afterTextChanged(android.text.Editable s) {}
+                });
+                wrap.addView(listView, new LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT, dp(340)));
+
                 new android.app.AlertDialog.Builder(MainActivity.this)
-                    .setTitle("Приложения в обход VPN (напрямую)")
-                    .setMultiChoiceItems(names, checked, (d, which, isChecked) -> checked[which] = isChecked)
+                    .setTitle("Свои исключения приложений")
+                    .setView(wrap)
                     .setPositiveButton("Сохранить", (d, w) -> {
-                        java.util.Set<String> chosen = new java.util.LinkedHashSet<>();
-                        for (int i = 0; i < pkgs.length; i++) if (checked[i]) chosen.add(pkgs[i]);
-                        AppPrefs.setCustomDirectApps(MainActivity.this, chosen);
+                        AppPrefs.setCustomDirectApps(MainActivity.this, selected);
                         if (toolsCustomAppsBtn != null) toolsCustomAppsBtn.setText(formatCustomAppsLabel());
                         Toast.makeText(MainActivity.this,
                             vpnActive ? "Сохранено — переподключите VPN для применения" : "Сохранено",
@@ -1937,6 +2028,12 @@ public final class MainActivity extends Activity {
         if (AppPrefs.isAutoCheckUpdates(this) && autoUpdateCheckedOnce && !updateBusy.get()
             && availableUpdate == null && (System.currentTimeMillis() - lastUpdateCheckOkAt > 1_800_000L)) {
             uiHandler.postDelayed(() -> runUpdateCheck(true, false), 1200L);
+        }
+        if (returningFromDns) {
+            returningFromDns = false;
+            if (vpnActive && !autoPickRunning.get()) {
+                uiHandler.postDelayed(() -> runLiveDiagnostics(false), 500L);
+            }
         }
         maybeShowDnsHelp();
     }
@@ -2213,9 +2310,9 @@ public final class MainActivity extends Activity {
         TextView urlBox = new TextView(this);
         urlBox.setText(AppUpdater.REPO_URL);
         urlBox.setTextColor(COL_CYAN);
-        urlBox.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13);
+        urlBox.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f);
         urlBox.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-        urlBox.setPadding(dp(12), dp(10), dp(12), dp(10));
+        urlBox.setPadding(dp(11), dp(10), dp(11), dp(10));
         urlBox.setBackground(rounded(0xFF0E1B30, 0xFF2E4D85, dp(12)));
         urlBox.setOnClickListener(v -> {
             copyClip("Zapret MODIF GitHub", AppUpdater.REPO_URL);

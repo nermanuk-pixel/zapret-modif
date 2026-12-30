@@ -239,6 +239,15 @@ public final class AppPrefs {
         writeRuntimeKey(ctx, "block_ipv6", enabled ? "1" : "0");
     }
 
+    public static boolean isBlockQuic(Context ctx) {
+        String raw = readRuntimeProps(ctx).getProperty("block_quic", null);
+        return raw == null || "1".equals(raw);
+    }
+
+    public static void setBlockQuic(Context ctx, boolean enabled) {
+        writeRuntimeKey(ctx, "block_quic", enabled ? "1" : "0");
+    }
+
     public static boolean isAllRuTldDirect(Context ctx) {
         String raw = readRuntimeProps(ctx).getProperty("all_ru_tld", null);
         return raw == null || "1".equals(raw);
